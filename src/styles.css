@@ -1,0 +1,257 @@
+:root {
+  --hud-bg: rgba(9, 14, 22, 0.72);
+  --hud-border: rgba(145, 195, 175, 0.28);
+  --hud-text: #dce7ef;
+  --hud-muted: #8ca0b3;
+  --hud-accent: #8fe8b9;
+  --hud-warn: #f4b740;
+  --hud-font: ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background-color: #020409;
+  color: var(--hud-text);
+  font-family: var(--hud-font);
+  user-select: none;
+}
+
+#viewport-container,
+#vzor-overlay,
+#hud-overlay {
+  position: fixed;
+  inset: 0;
+}
+
+#viewport-container canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* Soyuz Vzor circular periscope vignette & reticle */
+#vzor-overlay {
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.vzor-vignette {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(
+    circle at 50% 50%,
+    rgba(0, 0, 0, 0) 38vmin,
+    rgba(3, 7, 12, 0.25) 44vmin,
+    rgba(2, 4, 8, 0.82) 50vmin,
+    rgba(1, 2, 5, 0.96) 62vmin
+  );
+}
+
+.vzor-reticle {
+  position: relative;
+  width: min(88vmin, 880px);
+  height: min(88vmin, 880px);
+  z-index: 1;
+}
+
+/* Corner HUD & Controls */
+#hud-overlay {
+  pointer-events: none;
+  padding: 16px;
+  z-index: 2;
+}
+
+.hud-panel {
+  background: var(--hud-bg);
+  border: 1px solid var(--hud-border);
+  border-radius: 8px;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  padding: 10px 14px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+.hud-telemetry {
+  position: absolute;
+  top: 16px;
+  left: 16px;
+  min-width: 286px;
+}
+
+.hud-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(145, 195, 175, 0.16);
+}
+
+.hud-title {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: var(--hud-accent);
+}
+
+.hud-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 4px;
+  letter-spacing: 0.06em;
+}
+
+.badge-precision {
+  background: rgba(244, 183, 64, 0.2);
+  border: 1px solid rgba(244, 183, 64, 0.55);
+  color: var(--hud-warn);
+}
+
+.badge-status {
+  background: rgba(140, 160, 179, 0.16);
+  border: 1px solid rgba(140, 160, 179, 0.4);
+  color: var(--hud-text);
+}
+
+.badge-status[data-status='CLOSE PROXIMITY'] {
+  background: rgba(244, 183, 64, 0.18);
+  border-color: rgba(244, 183, 64, 0.55);
+  color: var(--hud-warn);
+}
+
+.badge-status[data-status='DOCKING ALIGNED'] {
+  background: rgba(143, 232, 185, 0.2);
+  border-color: rgba(143, 232, 185, 0.7);
+  color: var(--hud-accent);
+}
+
+.telemetry-grid {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 14px;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.telemetry-grid .label {
+  color: var(--hud-muted);
+}
+
+.telemetry-grid .value {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--hud-text);
+}
+
+.hud-actions {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  display: flex;
+  gap: 8px;
+  pointer-events: auto;
+}
+
+.hud-btn {
+  appearance: none;
+  font-family: var(--hud-font);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--hud-text);
+  background: var(--hud-bg);
+  border: 1px solid var(--hud-border);
+  border-radius: 6px;
+  padding: 7px 11px;
+  cursor: pointer;
+  backdrop-filter: blur(8px);
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.hud-btn:hover {
+  background: rgba(22, 34, 48, 0.88);
+  border-color: var(--hud-accent);
+}
+
+.hud-legend {
+  position: absolute;
+  right: 16px;
+  bottom: 16px;
+  width: 280px;
+}
+
+.legend-section + .legend-section {
+  margin-top: 8px;
+}
+
+.legend-subtitle {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--hud-muted);
+  margin-bottom: 4px;
+}
+
+.legend-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.legend-row span {
+  color: var(--hud-text);
+}
+
+kbd {
+  display: inline-block;
+  min-width: 18px;
+  text-align: center;
+  padding: 1px 5px;
+  font-family: var(--hud-font);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--hud-accent);
+  background: rgba(143, 232, 185, 0.1);
+  border: 1px solid rgba(143, 232, 185, 0.35);
+  border-radius: 4px;
+}
+
+@media (max-width: 680px) {
+  .hud-telemetry {
+    min-width: 0;
+    width: calc(100% - 32px);
+  }
+
+  .hud-actions {
+    top: auto;
+    bottom: 16px;
+    left: 16px;
+    right: auto;
+  }
+
+  .hud-legend {
+    display: none;
+  }
+}
