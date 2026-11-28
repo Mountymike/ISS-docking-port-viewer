@@ -100,13 +100,18 @@ export function buildSpaceEnvironment(): THREE.Group {
   envGroup.name = 'SpaceEnvironment';
 
   // Primary directional sunlight angled to sculpt the ISS and illuminate the +Z docking corridor
-  const sunLight = new THREE.DirectionalLight(0xfff8ee, 2.8);
+  const sunLight = new THREE.DirectionalLight(0xfff6e8, 2.6);
   sunLight.position.set(130, 80, 110);
   envGroup.add(sunLight);
 
-  // Subtle earthshine fill so shadowed truss and module undersides remain legible
-  const earthshineFill = new THREE.HemisphereLight(0x223355, 0x4477aa, 0.55);
+  // Earthshine fill so shadowed truss and module undersides show blue orbital bounce
+  const earthshineFill = new THREE.HemisphereLight(0x334466, 0x5588cc, 0.65);
   envGroup.add(earthshineFill);
+
+  // Soft directional earthshine from nadir (-Y) to sculpt Cupola, Pirs, and Zvezda underside
+  const earthshineBounce = new THREE.DirectionalLight(0x6ca6e8, 0.65);
+  earthshineBounce.position.set(20, -140, 30);
+  envGroup.add(earthshineBounce);
 
   const ambientFill = new THREE.AmbientLight(0x303848, 0.25);
   envGroup.add(ambientFill);

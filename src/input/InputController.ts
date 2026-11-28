@@ -3,6 +3,7 @@ import type { AxisInput, ControlInputs } from '../physics/types';
 export interface InputControllerCallbacks {
   onReset?: () => void;
   onToggleLegend?: () => void;
+  onTogglePortLabels?: () => void;
 }
 
 const SIM_CONTROL_CODES = new Set([
@@ -12,14 +13,15 @@ const SIM_CONTROL_CODES = new Set([
   'KeyD',
   'KeyE',
   'KeyQ',
-  'KeyI',
-  'KeyK',
-  'KeyJ',
-  'KeyL',
-  'KeyU',
   'KeyO',
+  'KeyL',
+  'KeyK',
+  'Semicolon',
+  'KeyI',
+  'KeyP',
   'KeyR',
   'KeyH',
+  'KeyV',
   'ShiftLeft',
   'ShiftRight'
 ]);
@@ -27,6 +29,11 @@ const SIM_CONTROL_CODES = new Set([
 /**
  * Tracks keyboard state using layout-independent `KeyboardEvent.code` values.
  * Clears active keys on window blur or tab hide so thrusters never stick.
+ *
+ * Rotation mapping (standard spacecraft frame):
+ * - `O` / `L`: Pitch Up / Down
+ * - `K` / `Ö` (`Semicolon`): Yaw Left / Right
+ * - `I` / `P`: Roll Counter-Clockwise / Clockwise
  */
 export class InputController {
   private readonly pressedKeys = new Set<string>();
@@ -48,6 +55,10 @@ export class InputController {
       }
       if (event.code === 'KeyH') {
         this.callbacks.onToggleLegend?.();
+        return;
+      }
+      if (event.code === 'KeyV') {
+        this.callbacks.onTogglePortLabels?.();
         return;
       }
     }
@@ -86,9 +97,9 @@ export class InputController {
       translateX: this.axis('KeyD', 'KeyA'),
       translateY: this.axis('KeyW', 'KeyS'),
       translateZ: this.axis('KeyE', 'KeyQ'),
-      pitch: this.axis('KeyI', 'KeyK'),
-      yaw: this.axis('KeyJ', 'KeyL'),
-      roll: this.axis('KeyU', 'KeyO'),
+      pitch: this.axis('KeyO', 'KeyL'),
+      yaw: this.axis('KeyK', 'Semicolon'),
+      roll: this.axis('KeyI', 'KeyP'),
       precision: this.pressedKeys.has('ShiftLeft') || this.pressedKeys.has('ShiftRight')
     };
   }

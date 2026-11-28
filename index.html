@@ -3,13 +3,19 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Soyuz — ISS Docking Simulator (Vzor)</title>
+    <title>Soyuz — ISS Docking Simulator (Vzor &amp; MFD)</title>
   </head>
   <body>
     <div id="app">
-      <div id="viewport-container"></div>
-      <div id="vzor-overlay"></div>
-      <div id="hud-overlay"></div>
+      <main id="cockpit-console">
+        <section id="periscope-panel" class="cockpit-monitor" aria-label="Soyuz Vzor Periscope">
+          <div id="viewport-container"></div>
+          <div id="vzor-overlay"></div>
+        </section>
+        <aside id="mfd-panel" class="cockpit-monitor mfd-monitor" aria-label="Soyuz Multi-Function Display">
+          <div id="hud-overlay"></div>
+        </aside>
+      </main>
     </div>
     <script type="module" src="/src/main.ts"></script>
   </body>

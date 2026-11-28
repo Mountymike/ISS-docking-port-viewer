@@ -1,69 +1,154 @@
+import * as THREE from 'three';
+import type { DockingPortDescriptor } from '../scene/ISSBuilder';
+
 /**
- * Renders the Soyuz Vzor periscope optical overlay: a circular vignette bezel
- * paired with a centered SVG reticle featuring alignment rings, crosshairs,
- * graduation ticks, and a 12 o'clock roll marker.
+ * Renders the circular Vzor periscope reticle matching the dark etched optical glass
+ * reference plus toggleable 3D-to-2D projected docking port labels (ports 1–8).
  */
 export class VzorOverlay {
+  private readonly gridGroupEl: SVGGElement;
+  private readonly loadingEl: HTMLElement;
+  private readonly noticeEl: HTMLElement;
+  private readonly portsLayerEl: HTMLElement;
+  private readonly portTagMap = new Map<number, HTMLElement>();
+  private readonly scratchProjected = new THREE.Vector3();
+
+  private gridVisible = true;
+  private portLabelsVisible = false;
+
   constructor(container: HTMLElement) {
+    const gridLines = this.buildOpticalGrid();
+
     container.innerHTML = `
-      <div class="vzor-vignette" aria-hidden="true"></div>
+      <div class="vzor-lens-vignette" aria-hidden="true"></div>
+      <div class="vzor-loading-badge" data-el="vzor-loading" hidden>LOADING ISS...</div>
+      <div class="vzor-notice-badge" data-el="vzor-notice" hidden></div>
+      <div class="vzor-port-labels" data-el="vzor-ports" hidden></div>
+
       <svg class="vzor-reticle" viewBox="-200 -200 400 400" aria-hidden="true">
         <defs>
-          <filter id="vzor-shadow" x="-20%" y="-20%" width="140%" height="140%">
-            <feDropShadow dx="0" dy="0" stdDeviation="1.4" flood-color="#04100a" flood-opacity="0.9" />
-          </filter>
+          <clipPath id="vzor-circle-clip">
+            <circle cx="0" cy="0" r="200" />
+          </clipPath>
         </defs>
-        <g filter="url(#vzor-shadow)" stroke="#a8f0c6" fill="none" stroke-linecap="round">
-          <!-- Outer periscope ring & capture circles -->
-          <circle cx="0" cy="0" r="176" stroke-width="1.3" stroke-opacity="0.45" />
-          <circle cx="0" cy="0" r="108" stroke-width="1.1" stroke-opacity="0.55" stroke-dasharray="6 5" />
-          <circle cx="0" cy="0" r="36" stroke-width="1.2" stroke-opacity="0.7" />
-          <circle cx="0" cy="0" r="2.2" fill="#a8f0c6" fill-opacity="0.75" stroke="none" />
 
-          <!-- Open-gap main crosshairs -->
-          <line x1="-176" y1="0" x2="-16" y2="0" stroke-width="1.2" stroke-opacity="0.65" />
-          <line x1="16" y1="0" x2="176" y2="0" stroke-width="1.2" stroke-opacity="0.65" />
-          <line x1="0" y1="-176" x2="0" y2="-16" stroke-width="1.2" stroke-opacity="0.65" />
-          <line x1="0" y1="16" x2="0" y2="176" stroke-width="1.2" stroke-opacity="0.65" />
+        <g clip-path="url(#vzor-circle-clip)" fill="none">
+          <!-- Uniform fine square grid (toggleable via MFD GRID softkey) -->
+          <g data-el="vzor-grid">
+            <g stroke="rgba(215, 230, 242, 0.12)" stroke-width="1.3">
+              ${gridLines}
+            </g>
+            <g stroke="#090c10" stroke-opacity="0.62" stroke-width="0.75">
+              ${gridLines}
+            </g>
+          </g>
 
-          <!-- Graduation ticks along horizontal and vertical axes -->
-          ${this.buildAxisTicks()}
+          <!-- Subtle pale glass edge underlay for dark-space readability -->
+          <g stroke="rgba(215, 230, 242, 0.24)" stroke-width="2.2">
+            <circle cx="0" cy="0" r="126" />
+            <line x1="-200" y1="0" x2="200" y2="0" />
+            <line x1="0" y1="-200" x2="0" y2="200" />
+          </g>
 
-          <!-- Radial roll ticks every 30 degrees -->
-          ${this.buildRollTicks()}
-
-          <!-- Prominent 12 o'clock roll alignment index triangle -->
-          <polygon points="0,-174 -6,-162 6,-162" fill="#a8f0c6" fill-opacity="0.78" stroke="none" />
+          <!-- Primary dark etched circle & continuous full-diameter crosshairs -->
+          <g stroke="#090c10" stroke-opacity="0.86" stroke-width="1.25">
+            <circle cx="0" cy="0" r="126" />
+            <line x1="-200" y1="0" x2="200" y2="0" />
+            <line x1="0" y1="-200" x2="0" y2="200" />
+          </g>
         </g>
       </svg>
     `;
+
+    this.gridGroupEl = container.querySelector('[data-el="vzor-grid"]') as unknown as SVGGElement;
+    this.loadingEl = container.querySelector('[data-el="vzor-loading"]')!;
+    this.noticeEl = container.querySelector('[data-el="vzor-notice"]')!;
+    this.portsLayerEl = container.querySelector('[data-el="vzor-ports"]')!;
   }
 
-  private buildAxisTicks(): string {
-    const offsets = [-144, -108, -72, -36, 36, 72, 108, 144];
-    const parts: string[] = [];
+  public setPropulsionNotice(notice: string | null, tone: 'warn' | 'danger' = 'warn'): void {
+    if (!notice) {
+      this.noticeEl.hidden = true;
+      return;
+    }
+    this.noticeEl.textContent = notice;
+    this.noticeEl.className = `vzor-notice-badge ${tone}`;
+    this.noticeEl.hidden = false;
+  }
 
-    for (const d of offsets) {
-      const len = Math.abs(d) % 72 === 0 ? 7 : 4.5;
-      parts.push(`<line x1="${d}" y1="${-len}" x2="${d}" y2="${len}" stroke-width="1.1" stroke-opacity="0.6" />`);
-      parts.push(`<line x1="${-len}" y1="${d}" x2="${len}" y2="${d}" stroke-width="1.1" stroke-opacity="0.6" />`);
+  public setModelLoading(loading: boolean, errorMessage?: string): void {
+    if (errorMessage) {
+      this.loadingEl.textContent = errorMessage;
+      this.loadingEl.hidden = false;
+      return;
+    }
+    this.loadingEl.textContent = 'LOADING ISS...';
+    this.loadingEl.hidden = !loading;
+  }
+
+  public toggleGrid(): boolean {
+    this.gridVisible = !this.gridVisible;
+    this.gridGroupEl.style.display = this.gridVisible ? '' : 'none';
+    return this.gridVisible;
+  }
+
+  public togglePortLabels(): boolean {
+    this.portLabelsVisible = !this.portLabelsVisible;
+    this.portsLayerEl.hidden = !this.portLabelsVisible;
+    return this.portLabelsVisible;
+  }
+
+  public isPortLabelsVisible(): boolean {
+    return this.portLabelsVisible;
+  }
+
+  public updatePortLabels(
+    camera: THREE.Camera,
+    ports: readonly DockingPortDescriptor[]
+  ): void {
+    if (!this.portLabelsVisible) {
+      return;
     }
 
-    return parts.join('');
+    for (const port of ports) {
+      let tagEl = this.portTagMap.get(port.id);
+      if (!tagEl) {
+        tagEl = document.createElement('div');
+        tagEl.className = `port-tag port-tag-${port.segment}`;
+        tagEl.innerHTML = `
+          <span class="port-dot"></span>
+          <span class="port-badge">${port.id}</span>
+          <span class="port-name">${port.shortLabel}</span>
+        `;
+        tagEl.title = `${port.id} - ${port.name}: ${port.vehicles}`;
+        this.portsLayerEl.appendChild(tagEl);
+        this.portTagMap.set(port.id, tagEl);
+      }
+
+      this.scratchProjected.copy(port.position).project(camera);
+      const { x, y, z } = this.scratchProjected;
+
+      const insideCircle = z >= -1 && z <= 1 && x * x + y * y <= 0.96 * 0.96;
+      if (!insideCircle) {
+        tagEl.style.display = 'none';
+        continue;
+      }
+
+      const leftPct = (x * 0.5 + 0.5) * 100;
+      const topPct = (-y * 0.5 + 0.5) * 100;
+      tagEl.style.display = 'inline-flex';
+      tagEl.style.left = `${leftPct.toFixed(2)}%`;
+      tagEl.style.top = `${topPct.toFixed(2)}%`;
+    }
   }
 
-  private buildRollTicks(): string {
+  private buildOpticalGrid(): string {
     const parts: string[] = [];
-    for (let deg = 0; deg < 360; deg += 30) {
-      if (deg % 90 === 0) continue;
-      const rad = (deg * Math.PI) / 180;
-      const rIn = 166;
-      const rOut = 176;
-      const x1 = (Math.sin(rad) * rIn).toFixed(2);
-      const y1 = (-Math.cos(rad) * rIn).toFixed(2);
-      const x2 = (Math.sin(rad) * rOut).toFixed(2);
-      const y2 = (-Math.cos(rad) * rOut).toFixed(2);
-      parts.push(`<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke-width="1.1" stroke-opacity="0.5" />`);
+    for (let offset = 18; offset <= 198; offset += 18) {
+      for (const c of [-offset, offset]) {
+        parts.push(`<line x1="${c}" y1="-200" x2="${c}" y2="200" />`);
+        parts.push(`<line x1="-200" y1="${c}" x2="200" y2="${c}" />`);
+      }
     }
     return parts.join('');
   }

@@ -36,7 +36,6 @@ describe('SpacecraftPhysics', () => {
     expect(initial.velocity.length()).toBe(0);
     expect(initial.angularVelocity.length()).toBe(0);
 
-    // Move and rotate away from initial state
     for (let i = 0; i < 20; i++) {
       physics.step(
         neutralInputs({ translateX: 1, translateZ: 1, pitch: 1, yaw: -1 }),
@@ -44,6 +43,7 @@ describe('SpacecraftPhysics', () => {
       );
     }
     expect(physics.getState().velocity.length()).toBeGreaterThan(0);
+    expect(physics.getState().angularVelocity.length()).toBeGreaterThan(0);
 
     physics.reset();
     const afterReset = physics.getState();
@@ -59,7 +59,6 @@ describe('SpacecraftPhysics', () => {
     const physics = new SpacecraftPhysics(createPortFrame());
     const dt = 0.05;
 
-    // Thrust forward (E) and up (W) and right (D) for 1 second (20 steps)
     for (let i = 0; i < 20; i++) {
       physics.step(neutralInputs({ translateX: 1, translateY: 1, translateZ: 1 }), dt);
     }
@@ -73,7 +72,6 @@ describe('SpacecraftPhysics', () => {
     const savedVel = stateAfterBurn.velocity.clone();
     const savedPos = stateAfterBurn.position.clone();
 
-    // Coast for 2 seconds with zero input
     for (let i = 0; i < 40; i++) {
       physics.step(neutralInputs(), dt);
     }
@@ -89,29 +87,32 @@ describe('SpacecraftPhysics', () => {
 
   it('applies linear thrust in the spacecraft local frame after yaw rotation', () => {
     const physics = new SpacecraftPhysics(createPortFrame());
-    const dt = 0.02;
-    const targetYawRad = Math.PI / 2;
-    const totalYawTime = targetYawRad / SIMULATION_CONFIG.angularRate;
-    const steps = Math.round(totalYawTime / dt);
-    const exactDt = totalYawTime / steps;
+    const dt = 0.05;
 
-    for (let i = 0; i < steps; i++) {
-      physics.step(neutralInputs({ yaw: 1 }), exactDt);
+    // Spin up yaw left and coast to zero angular velocity
+    for (let i = 0; i < 80; i++) {
+      physics.step(neutralInputs({ yaw: 1 }), dt);
     }
+    for (let i = 0; i < 40; i++) {
+      physics.step(neutralInputs(), dt);
+    }
+    expect(physics.getState().angularVelocity.length()).toBe(0);
 
-    // Forward (-Z local) after +90 deg yaw left should point toward world -X.
+    const expectedForward = new THREE.Vector3(0, 0, -1).applyQuaternion(
+      physics.getState().orientation
+    );
+    expect(expectedForward.x).toBeLessThan(-0.1);
+
     for (let i = 0; i < 10; i++) {
-      physics.step(neutralInputs({ translateZ: 1 }), 0.05);
+      physics.step(neutralInputs({ translateZ: 1 }), dt);
     }
 
-    const vel = physics.getState().velocity;
-    expect(vel.x).toBeLessThan(-0.25);
-    expect(Math.abs(vel.z)).toBeLessThan(1e-4);
-    expect(Math.abs(vel.y)).toBeLessThan(1e-6);
+    const velDir = physics.getState().velocity.clone().normalize();
+    expect(velDir.dot(expectedForward)).toBeCloseTo(1.0, 5);
   });
 
-  it('respects local pitch (I), yaw (J), and roll (U) sign conventions', () => {
-    // Pitch up (I): forward (0,0,-1) tilts toward +Y
+  it('respects local pitch, yaw, and roll sign conventions and caps roll slower than pitch/yaw', () => {
+    // Pitch up (O): forward (0,0,-1) tilts toward +Y
     const pitchPhys = new SpacecraftPhysics(createPortFrame());
     pitchPhys.step(neutralInputs({ pitch: 1 }), 0.05);
     const forwardAfterPitch = new THREE.Vector3(0, 0, -1).applyQuaternion(
@@ -120,7 +121,7 @@ describe('SpacecraftPhysics', () => {
     expect(forwardAfterPitch.y).toBeGreaterThan(0);
     expect(forwardAfterPitch.x).toBeCloseTo(0, 6);
 
-    // Yaw left (J): forward (0,0,-1) turns toward -X
+    // Yaw left (K): forward (0,0,-1) turns toward -X
     const yawPhys = new SpacecraftPhysics(createPortFrame());
     yawPhys.step(neutralInputs({ yaw: 1 }), 0.05);
     const forwardAfterYaw = new THREE.Vector3(0, 0, -1).applyQuaternion(
@@ -129,47 +130,77 @@ describe('SpacecraftPhysics', () => {
     expect(forwardAfterYaw.x).toBeLessThan(0);
     expect(forwardAfterYaw.y).toBeCloseTo(0, 6);
 
-    // Roll CCW (U): up (0,1,0) tilts toward -X
-    const rollPhys = new SpacecraftPhysics(createPortFrame());
-    rollPhys.step(neutralInputs({ roll: 1 }), 0.05);
-    const upAfterRoll = new THREE.Vector3(0, 1, 0).applyQuaternion(
-      rollPhys.getState().orientation
+    // Roll CCW (I -> roll = +1): up (0,1,0) tilts toward -X
+    const rollCcwPhys = new SpacecraftPhysics(createPortFrame());
+    rollCcwPhys.step(neutralInputs({ roll: 1 }), 0.05);
+    const upAfterRollCcw = new THREE.Vector3(0, 1, 0).applyQuaternion(
+      rollCcwPhys.getState().orientation
     );
-    expect(upAfterRoll.x).toBeLessThan(0);
-    expect(upAfterRoll.z).toBeCloseTo(0, 6);
+    expect(upAfterRollCcw.x).toBeLessThan(0);
+    expect(upAfterRollCcw.z).toBeCloseTo(0, 6);
+
+    // Roll spins up more slowly and caps at a lower max rate than pitch/yaw
+    const comparePhys = new SpacecraftPhysics(createPortFrame());
+    for (let i = 0; i < 80; i++) {
+      comparePhys.step(neutralInputs({ pitch: 1, roll: 1 }), 0.05);
+    }
+    const rates = comparePhys.getState().angularVelocity;
+    expect(rates.x).toBeCloseTo(SIMULATION_CONFIG.maxPitchYawRate, 5);
+    expect(rates.z).toBeCloseTo(SIMULATION_CONFIG.maxRollRate, 5);
+    expect(rates.z).toBeLessThan(rates.x);
   });
 
-  it('immediately damps angular velocity to zero when rotation keys are released', () => {
+  it('models rotational inertia on spin-up and finite-torque attitude-hold arrest on release', () => {
     const physics = new SpacecraftPhysics(createPortFrame());
+    const dt = 0.05;
 
-    physics.step(neutralInputs({ pitch: 1, yaw: -1, roll: 1 }), 0.05);
-    expect(physics.getState().angularVelocity.length()).toBeGreaterThan(0);
-    const heldOrientation = physics.getState().orientation.clone();
+    // One step of roll accelerates gradually rather than jumping straight to max rate
+    physics.step(neutralInputs({ roll: 1 }), dt);
+    const afterFirstStep = physics.getState().angularVelocity.z;
+    expect(afterFirstStep).toBeCloseTo(SIMULATION_CONFIG.rollAngularAccel * dt, 6);
+    expect(afterFirstStep).toBeLessThan(SIMULATION_CONFIG.maxRollRate);
 
-    // Release rotation keys
-    physics.step(neutralInputs(), 0.05);
+    // Build full roll rate
+    for (let i = 0; i < 70; i++) {
+      physics.step(neutralInputs({ roll: 1 }), dt);
+    }
+    expect(physics.getState().angularVelocity.z).toBeCloseTo(SIMULATION_CONFIG.maxRollRate, 5);
+
+    // Releasing roll key preserves partial inertia immediately, then damps smoothly to exact 0
+    physics.step(neutralInputs(), dt);
+    const afterOneDamp = physics.getState().angularVelocity.z;
+    expect(afterOneDamp).toBeGreaterThan(0);
+    expect(afterOneDamp).toBeLessThan(SIMULATION_CONFIG.maxRollRate);
+
+    for (let i = 0; i < 50; i++) {
+      physics.step(neutralInputs(), dt);
+    }
     expect(physics.getState().angularVelocity.length()).toBe(0);
-    expect(physics.getState().orientation.equals(heldOrientation)).toBe(true);
 
-    physics.step(neutralInputs(), 0.05);
-    expect(physics.getState().orientation.equals(heldOrientation)).toBe(true);
+    const settledOrientation = physics.getState().orientation.clone();
+    physics.step(neutralInputs(), dt);
+    expect(physics.getState().orientation.equals(settledOrientation)).toBe(true);
   });
 
   it('computes accurate range, closing rate, lateral velocity, and docking alignment telemetry', () => {
     const port = createPortFrame();
     const physics = new SpacecraftPhysics(port);
 
-    // Initial telemetry
     const t0 = physics.getTelemetry();
     expect(t0.range).toBeCloseTo(100, 5);
     expect(t0.closingRate).toBe(0);
     expect(t0.status).toBe('APPROACH');
 
-    // Accelerate forward and slightly right
-    physics.step(neutralInputs({ translateZ: 1, translateX: 1 }), 0.05);
+    physics.step(neutralInputs({ translateZ: 1, translateX: 1, precision: true }), 0.05);
     const t1 = physics.getTelemetry(true);
-    expect(t1.closingRate).toBeCloseTo(SIMULATION_CONFIG.linearAcceleration * 0.05, 5);
-    expect(t1.lateralVelocityX).toBeCloseTo(SIMULATION_CONFIG.linearAcceleration * 0.05, 5);
+    expect(t1.closingRate).toBeCloseTo(
+      SIMULATION_CONFIG.linearAcceleration * SIMULATION_CONFIG.precisionScale * 0.05,
+      5
+    );
+    expect(t1.lateralVelocityX).toBeCloseTo(
+      SIMULATION_CONFIG.linearAcceleration * SIMULATION_CONFIG.precisionScale * 0.05,
+      5
+    );
     expect(t1.precisionMode).toBe(true);
     expect(t1.isTranslating).toBe(true);
   });

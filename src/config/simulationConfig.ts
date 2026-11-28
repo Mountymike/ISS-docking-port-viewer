@@ -7,9 +7,19 @@ export interface SimulationConfig {
   initialApproachDistance: number;
   /** RCS linear acceleration in m/s^2 when firing translation thrusters. */
   linearAcceleration: number;
-  /** Rate-command angular velocity in rad/s when rotating. */
-  angularRate: number;
-  /** Multiplier applied to thrust and rotation rate while holding Shift. */
+  /** Rate-command maximum pitch/yaw angular rate in rad/s. */
+  maxPitchYawRate: number;
+  /** Rate-command maximum roll angular rate in rad/s (slower for realistic control). */
+  maxRollRate: number;
+  /** Pitch/yaw angular acceleration in rad/s^2 when commanding rotation. */
+  pitchYawAngularAccel: number;
+  /** Roll angular acceleration in rad/s^2 (lower torque / higher perceived roll inertia). */
+  rollAngularAccel: number;
+  /** Pitch/yaw attitude-hold deceleration in rad/s^2 when rotation keys are released. */
+  pitchYawDampingAccel: number;
+  /** Roll attitude-hold deceleration in rad/s^2 when roll keys are released. */
+  rollDampingAccel: number;
+  /** Multiplier applied to thrust and rotation limits while holding Shift. */
   precisionScale: number;
   /** Maximum frame delta time in seconds to prevent integration spikes on tab switches. */
   maxDeltaTime: number;
@@ -31,8 +41,13 @@ export interface SimulationConfig {
 
 export const SIMULATION_CONFIG: SimulationConfig = {
   initialApproachDistance: 100,
-  linearAcceleration: 0.6,
-  angularRate: 0.45,
+  linearAcceleration: 0.044,
+  maxPitchYawRate: 0.042,
+  maxRollRate: 0.035,
+  pitchYawAngularAccel: 0.024,
+  rollAngularAccel: 0.014,
+  pitchYawDampingAccel: 0.036,
+  rollDampingAccel: 0.022,
   precisionScale: 0.25,
   maxDeltaTime: 0.05,
   cameraFov: 52,

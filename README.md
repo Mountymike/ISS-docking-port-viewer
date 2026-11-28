@@ -6,15 +6,15 @@ A lightweight, browser-based 3D 6-DOF spacecraft rendezvous and docking simulato
 
 - **6-DOF Flight Dynamics (`deltaTime`-based):**
   - **Translation (Momentum-Conserving / Newtonian):** RCS thrusters apply linear acceleration in the spacecraft's local frame with zero artificial drag or damping.
-  - **Rotation (Rate-Command / Attitude Hold):** Smooth local-axis pitch, yaw, and roll while held; releasing keys immediately damps angular velocity to zero.
+  - **Rotation (Inertial Rate-Command / Attitude Hold):** Thruster torque smoothly spins up local-axis pitch, yaw, and slower roll against spacecraft inertia; releasing keys engages finite-torque attitude-hold arrest back to zero.
   - **Precision Mode:** Hold `Shift` to scale thrust and angular rate to `25%` for final meter alignment.
 - **Procedural 3D International Space Station:**
   - Open-frame Integrated Truss Structure, SARJ joints, thermal radiators, and 8 main solar array wings.
   - US Orbital Segment (Unity, Destiny, Harmony, Columbus, Kibo, Quest, Tranquility/Cupola) and Russian Orbital Segment (Zarya, Zvezda, Poisk, Nauka).
   - Target docking port featuring an alignment ring, 12 o'clock orange roll index bar, orientation beacons, and a 3D parallax standoff cross target.
-- **Vzor Periscope Viewport & Telemetry HUD:**
-  - Circular optical vignette with crisp graduation ticks and capture rings.
-  - Live corner telemetry for range, centerline offset, closing rate, lateral velocity, attitude angles, and angular rates.
+- **Vzor Periscope Viewport & Soyuz KDS / IRS-MFD:**
+  - Circular optical periscope reticle (`V` / `PORT` toggles ISS docking ports `1`–`8`).
+  - Authentic `4:3` black-screen MFD hardware bezel with 6+6 dynamic softkeys, `SEL` / `MNU` bezel buttons, Section 5.3 preflight KDS screens (`PGS`, `KDU`, `DPO`, `SKD` with thruster gating), plus `IDS`, `DOCK`, `MENU`, and `KEYS` displays.
 
 ## Controls
 
@@ -23,19 +23,20 @@ A lightweight, browser-based 3D 6-DOF spacecraft rendezvous and docking simulato
 | **Translation (RCS)** | `W` / `S` | Translate Up / Down (`+Y` / `-Y`) |
 | | `A` / `D` | Translate Left / Right (`-X` / `+X`) |
 | | `E` / `Q` | Accelerate Forward / Backward (`-Z` / `+Z`) |
-| **Rotation (Attitude Hold)** | `I` / `K` | Pitch Up / Down |
-| | `J` / `L` | Yaw Left / Right |
-| | `U` / `O` | Roll Counter-Clockwise / Clockwise |
+| **Rotation (Inertial Hold)** | `O` / `L` | Pitch Up / Down |
+| | `K` / `Ö` | Yaw Left / Right |
+| | `I` / `P` | Roll Counter-Clockwise / Clockwise |
 | **Utility** | `Shift` | Precision mode (25% thrust & rate) |
+| | `V` | Toggle ISS docking port labels (`1`–`8`) |
 | | `R` | Reset position (`100 m` approach, zero velocity) |
 | | `H` | Toggle keybind legend |
 
 ## Architecture
 
 - `src/config/simulationConfig.ts` — Physical constants, camera settings, and alignment thresholds.
-- `src/physics/` — Pure, Three.js-math-based 6-DOF kinematics (`SpacecraftPhysics.ts`, `types.ts`, `SpacecraftPhysics.test.ts`).
+- `src/physics/` — Pure, Three.js-math-based 6-DOF kinematics (`SpacecraftPhysics.ts`, `types.ts`, `SpacecraftPhysics.test.ts`) and Soyuz KDS propulsion/preflight gating (`PropulsionSystem.ts`, `PropulsionSystem.test.ts`).
 - `src/input/` — Layout-independent keyboard listener with blur-safe key tracking (`InputController.ts`).
-- `src/scene/` — Procedural starfield & lighting (`SpaceEnvironment.ts`), procedural ISS & docking port builder (`ISSBuilder.ts`), and renderer/camera lifecycle (`SceneManager.ts`).
+- `src/scene/` — Procedural starfield & lighting (`SpaceEnvironment.ts`), NASA ISS glTF loader & docking alignment overlay (`ISSBuilder.ts`, serving `public/models/iss.glb`), and renderer/camera lifecycle (`SceneManager.ts`).
 - `src/ui/` — Vzor optical reticle (`VzorOverlay.ts`) and telemetry/legend HUD (`HudController.ts`).
 - `src/main.ts` — Application composition root and `requestAnimationFrame` loop.
 
