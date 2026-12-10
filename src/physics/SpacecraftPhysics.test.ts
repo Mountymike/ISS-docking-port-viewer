@@ -182,6 +182,26 @@ describe('SpacecraftPhysics', () => {
     expect(physics.getState().orientation.equals(settledOrientation)).toBe(true);
   });
 
+  it('applies separate translation and rotation thrust-to-inertia multipliers', () => {
+    const baseline = new SpacecraftPhysics(createPortFrame());
+    const tuned = new SpacecraftPhysics(createPortFrame());
+    tuned.setFlightFeelMultipliers({
+      translationThrust: 2,
+      translationInertia: 1,
+      rotationThrust: 1,
+      rotationInertia: 2,
+    });
+
+    baseline.step(neutralInputs({ translateX: 1, pitch: 1 }), 0.05);
+    tuned.step(neutralInputs({ translateX: 1, pitch: 1 }), 0.05);
+
+    expect(tuned.getState().velocity.x).toBeCloseTo(baseline.getState().velocity.x * 2, 6);
+    expect(tuned.getState().angularVelocity.x).toBeCloseTo(
+      baseline.getState().angularVelocity.x * 0.5,
+      6
+    );
+  });
+
   it('computes accurate range, closing rate, lateral velocity, and docking alignment telemetry', () => {
     const port = createPortFrame();
     const physics = new SpacecraftPhysics(port);
@@ -203,5 +223,149 @@ describe('SpacecraftPhysics', () => {
     );
     expect(t1.precisionMode).toBe(true);
     expect(t1.isTranslating).toBe(true);
+  });
+
+  it('retargets KURS telemetry to another port frame while reset preserves initial spawn', () => {
+    const initialPort = createPortFrame();
+    const physics = new SpacecraftPhysics(initialPort);
+
+    // Retarget to a nadir port (+Z outward = -Y world, +Y up = -Z world)
+    const basis = new THREE.Matrix4().makeBasis(
+      new THREE.Vector3(-1, 0, 0),
+      new THREE.Vector3(0, 0, -1),
+      new THREE.Vector3(0, -1, 0)
+    );
+    physics.setTargetDockingPort({
+      position: new THREE.Vector3(0, -5.0, 20.0),
+      orientation: new THREE.Quaternion().setFromRotationMatrix(basis)
+    });
+
+    physics.step(neutralInputs({ translateZ: 1 }), 0.1);
+    const telem = physics.getTelemetry();
+
+    // Moving forward (-Z world) decreases distance toward nadir port (0, -5, 20), giving +radial CVEL and +Y port drift
+    expect(telem.lateralVelocityY).toBeGreaterThan(0);
+    expect(telem.closingRate).toBeGreaterThan(0);
+    expect(telem.range).toBeGreaterThan(100);
+
+    physics.reset();
+    const afterReset = physics.getState();
+    expect(afterReset.position.z).toBeCloseTo(22.4 + SIMULATION_CONFIG.initialApproachDistance, 5);
+  });
+
+  it('computes gimbal-lock-free KURS pitch, yaw, roll, and nadir retarget errors', () => {
+    const dt = 0.05;
+
+    // Pitch down (L): target port axis is above nose (+kursPitchErrDeg)
+    const pitchDown = new SpacecraftPhysics(createPortFrame());
+    for (let i = 0; i < 20; i++) {
+      pitchDown.step(neutralInputs({ pitch: -1 }), dt);
+    }
+    expect(pitchDown.getTelemetry().kursPitchErrDeg).toBeGreaterThan(0.5);
+
+    // Yaw left (K): target port axis is to the right (+kursYawErrDeg)
+    const yawLeft = new SpacecraftPhysics(createPortFrame());
+    for (let i = 0; i < 20; i++) {
+      yawLeft.step(neutralInputs({ yaw: 1 }), dt);
+    }
+    expect(yawLeft.getTelemetry().kursYawErrDeg).toBeGreaterThan(0.5);
+
+    // Roll CW (P -> roll = -1): target up tilts CCW relative to cockpit (-kursRollErrDeg)
+    const rollCw = new SpacecraftPhysics(createPortFrame());
+    for (let i = 0; i < 30; i++) {
+      rollCw.step(neutralInputs({ roll: -1 }), dt);
+    }
+    expect(rollCw.getTelemetry().kursRollErrDeg).toBeLessThan(-0.5);
+
+    // Retarget to nadir port (+Z outward = -Y world, +Y up = -Z world) from level Zvezda attitude
+    const nadirPhys = new SpacecraftPhysics(createPortFrame());
+    const basis = new THREE.Matrix4().makeBasis(
+      new THREE.Vector3(-1, 0, 0),
+      new THREE.Vector3(0, 0, -1),
+      new THREE.Vector3(0, -1, 0)
+    );
+    nadirPhys.setTargetDockingPort({
+      position: new THREE.Vector3(0, -5.0, 20.0),
+      orientation: new THREE.Quaternion().setFromRotationMatrix(basis)
+    });
+    const nadirTelem = nadirPhys.getTelemetry();
+    expect(nadirTelem.kursPitchErrDeg).toBeCloseTo(90, 2);
+    expect(nadirTelem.kursOffAxisDeg).toBeCloseTo(90, 2);
+  });
+
+  it('captures and reports DOCKED when closing within 10 cm and Slide 51 parameters', () => {
+    const port = createPortFrame();
+    const physics = new SpacecraftPhysics(port, {
+      ...SIMULATION_CONFIG,
+      initialApproachDistance: 0.14
+    });
+
+    // Gentle forward burn to reach ~0.08 m closing speed and enter <= 0.12 m capture zone
+    for (let i = 0; i < 36; i++) {
+      physics.step(neutralInputs({ translateZ: 1 }), 0.05);
+    }
+    for (let i = 0; i < 10; i++) {
+      physics.step(neutralInputs(), 0.05);
+    }
+
+    const telem = physics.getTelemetry();
+    expect(telem.isDocked).toBe(true);
+    expect(telem.status).toBe('DOCKED');
+    expect(telem.range).toBeCloseTo(0, 5);
+    expect(telem.closingRate).toBe(0);
+
+    // Further thruster commands stay locked once docked until reset()
+    physics.step(neutralInputs({ translateZ: -1, pitch: 1 }), 0.05);
+    expect(physics.getTelemetry().isDocked).toBe(true);
+
+    physics.reset();
+    expect(physics.getTelemetry().isDocked).toBe(false);
+  });
+
+  it('does not capture when closing speed exceeds docking limits at 10 cm', () => {
+    const port = createPortFrame();
+    const physics = new SpacecraftPhysics(port, {
+      ...SIMULATION_CONFIG,
+      initialApproachDistance: 2.0
+    });
+
+    // Heavy continuous burn exceeds 0.18 m/s capture limit before passing 0.12 m
+    for (let i = 0; i < 200; i++) {
+      physics.step(neutralInputs({ translateZ: 1 }), 0.05);
+    }
+    expect(physics.getTelemetry().isDocked).toBe(false);
+  });
+
+  it('tracks crash state, freezes kinematics on crash, and validates safe docking corridor contact', () => {
+    const port = createPortFrame();
+    const physics = new SpacecraftPhysics(port, {
+      ...SIMULATION_CONFIG,
+      initialApproachDistance: 0.18
+    });
+
+    // Stationary and aligned within safe collar zone -> safe docking contact allowed
+    expect(physics.isSafeDockingApproach()).toBe(true);
+
+    // Excessive roll rate (> 0.5 deg/s) or closing speed -> collar contact is unsafe
+    for (let i = 0; i < 20; i++) {
+      physics.step(neutralInputs({ roll: 1 }), 0.05);
+    }
+    expect(physics.isSafeDockingApproach()).toBe(false);
+
+    physics.triggerCrash('Docking Collar HIT Zvezda (0.45 m/s)');
+    const crashedTelem = physics.getTelemetry();
+    expect(crashedTelem.isCrashed).toBe(true);
+    expect(crashedTelem.status).toBe('CRASHED');
+    expect(crashedTelem.crashReason).toContain('Zvezda');
+    expect(physics.getState().velocity.length()).toBe(0);
+
+    const frozenPos = physics.getState().position.clone();
+    physics.step(neutralInputs({ translateZ: -1, pitch: 1 }), 0.05);
+    expect(physics.getState().position.distanceTo(frozenPos)).toBe(0);
+
+    physics.reset();
+    expect(physics.getTelemetry().isCrashed).toBe(false);
+    expect(physics.getTelemetry().crashReason).toBeNull();
+    expect(physics.getTelemetry().status).toBe('DOCKING ALIGNED');
   });
 });

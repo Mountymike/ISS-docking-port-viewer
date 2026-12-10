@@ -2,6 +2,13 @@ import type * as THREE from 'three';
 
 export type AxisInput = -1 | 0 | 1;
 
+export interface FlightFeelMultipliers {
+  translationThrust: number;
+  translationInertia: number;
+  rotationThrust: number;
+  rotationInertia: number;
+}
+
 /**
  * Instantaneous pilot control inputs sampled from the keyboard/input controller.
  */
@@ -29,6 +36,12 @@ export interface ControlInputs {
 export interface DockingPortFrame {
   position: THREE.Vector3;
   orientation: THREE.Quaternion;
+  /** Optional world-space linear velocity of a rotating ISS docking port (m/s). */
+  portVelocity?: THREE.Vector3;
+  /** Optional world-space angular velocity of a rotating ISS (rad/s). */
+  portAngularVelocity?: THREE.Vector3;
+  /** Whether docking capture is permitted on this target (false for ISS CoG fly-around). */
+  allowCapture?: boolean;
 }
 
 /**
@@ -42,7 +55,7 @@ export interface SpacecraftState {
   activeLinearAccelLocal: THREE.Vector3;
 }
 
-export type DockingStatus = 'APPROACH' | 'CLOSE PROXIMITY' | 'DOCKING ALIGNED';
+export type DockingStatus = 'APPROACH' | 'CLOSE PROXIMITY' | 'DOCKING ALIGNED' | 'DOCKED' | 'CRASHED';
 
 /**
  * Derived telemetry displayed in the HUD and used by alignment indicators.
@@ -61,8 +74,15 @@ export interface TelemetryData {
   pitchRateDeg: number;
   yawRateDeg: number;
   rollRateDeg: number;
+  kursYawErrDeg: number;
+  kursPitchErrDeg: number;
+  kursOffAxisDeg: number;
+  kursRollErrDeg: number;
   isTranslating: boolean;
   isRotating: boolean;
   precisionMode: boolean;
+  isDocked: boolean;
+  isCrashed: boolean;
+  crashReason: string | null;
   status: DockingStatus;
 }

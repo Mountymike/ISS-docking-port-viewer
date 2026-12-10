@@ -101,6 +101,68 @@ export const KDS_NOMINAL_LEVELS = {
   minPropellantKg: 0.5,
 } as const;
 
+export function createInitialKdsState(): KdsState {
+  return {
+    pgs: {
+      sideABar: KDS_NOMINAL_LEVELS.sideABar,
+      sideBBar: KDS_NOMINAL_LEVELS.sideBBar,
+      epkn1: false,
+      epkn2: false,
+      pk1Armed: false,
+      pk2Armed: false,
+    },
+    kdu: {
+      sideAFuKg: KDS_NOMINAL_LEVELS.sideAKg,
+      sideAOxKg: KDS_NOMINAL_LEVELS.sideAKg,
+      sideBFuKg: KDS_NOMINAL_LEVELS.sideBKg,
+      sideBOxKg: KDS_NOMINAL_LEVELS.sideBKg,
+      ekg1: false,
+      eko1: false,
+      ekg2: false,
+      eko2: false,
+      ekg3: false,
+      eko3: false,
+    },
+    dpo: {
+      dpoM1: false,
+      dpoM2: false,
+      dpoB: false,
+    },
+    skd: {
+      k1: false,
+      k2: false,
+      k3: false,
+      k4: false,
+      k5: false,
+      k6: false,
+      propellantA: false,
+      propellantB: false,
+      skdOn: false,
+      backupMode: false,
+    },
+  };
+}
+
+export function createReadyKdsState(): KdsState {
+  const ready = createInitialKdsState();
+  ready.pgs.epkn1 = true;
+  ready.pgs.epkn2 = true;
+  ready.pgs.pk1Armed = true;
+  ready.pgs.pk2Armed = true;
+
+  ready.kdu.ekg1 = true;
+  ready.kdu.eko1 = true;
+  ready.kdu.ekg2 = true;
+  ready.kdu.eko2 = true;
+  ready.kdu.ekg3 = true;
+  ready.kdu.eko3 = true;
+
+  ready.dpo.dpoM1 = true;
+  ready.dpo.dpoM2 = false;
+  ready.dpo.dpoB = true;
+  return ready;
+}
+
 const ROTATION_FUEL_RATE_KG_PER_SEC = 0.09;
 const TRANSLATION_FUEL_RATE_KG_PER_SEC = 0.24;
 const HELIUM_BAR_PER_KG = 0.35;
@@ -113,48 +175,15 @@ export class PropulsionSystem {
   private state: KdsState;
 
   constructor() {
-    this.state = this.createInitialState();
+    this.state = createInitialKdsState();
   }
 
-  private createInitialState(): KdsState {
-    return {
-      pgs: {
-        sideABar: KDS_NOMINAL_LEVELS.sideABar,
-        sideBBar: KDS_NOMINAL_LEVELS.sideBBar,
-        epkn1: false,
-        epkn2: false,
-        pk1Armed: false,
-        pk2Armed: false,
-      },
-      kdu: {
-        sideAFuKg: KDS_NOMINAL_LEVELS.sideAKg,
-        sideAOxKg: KDS_NOMINAL_LEVELS.sideAKg,
-        sideBFuKg: KDS_NOMINAL_LEVELS.sideBKg,
-        sideBOxKg: KDS_NOMINAL_LEVELS.sideBKg,
-        ekg1: false,
-        eko1: false,
-        ekg2: false,
-        eko2: false,
-        ekg3: false,
-        eko3: false,
-      },
-      dpo: {
-        dpoM1: false,
-        dpoM2: false,
-        dpoB: false,
-      },
-      skd: {
-        k1: false,
-        k2: false,
-        k3: false,
-        k4: false,
-        k5: false,
-        k6: false,
-        propellantA: false,
-        propellantB: false,
-        skdOn: false,
-        backupMode: false,
-      },
+  public applyState(next: KdsState): void {
+    this.state = {
+      pgs: { ...next.pgs },
+      kdu: { ...next.kdu },
+      dpo: { ...next.dpo },
+      skd: { ...next.skd },
     };
   }
 
@@ -318,9 +347,13 @@ export class PropulsionSystem {
         break;
       case 'SKD_ON':
         skd.skdOn = true;
+        skd.k5 = true;
+        skd.k6 = true;
         break;
       case 'SKD_OFF':
         skd.skdOn = false;
+        skd.k5 = false;
+        skd.k6 = false;
         break;
       case 'SKD_BCK_TOGGLE':
         skd.backupMode = !skd.backupMode;
@@ -329,8 +362,8 @@ export class PropulsionSystem {
   }
 
   /**
-   * Configures nominal docking configuration (PGS Side A & B open/armed,
-   * KDU Manifolds 1 & 2 open, DPO-M1/M2/B enabled, SKD safely off).
+   * Configures the PRE-FLIGHT checklist configuration (PGS EPKN1/2 open & PK1/2 safe,
+   * KDU EKG1-3 / EKO1-3 open, DPO-B & DPO-M1 active, DPO-M2 off, SKD K1-K6 off, BCK off).
    */
   public applyQuickReady(): void {
     this.state.pgs.epkn1 = true;
@@ -342,9 +375,11 @@ export class PropulsionSystem {
     this.state.kdu.eko1 = true;
     this.state.kdu.ekg2 = true;
     this.state.kdu.eko2 = true;
+    this.state.kdu.ekg3 = true;
+    this.state.kdu.eko3 = true;
 
     this.state.dpo.dpoM1 = true;
-    this.state.dpo.dpoM2 = true;
+    this.state.dpo.dpoM2 = false;
     this.state.dpo.dpoB = true;
 
     this.state.skd.skdOn = false;
@@ -365,7 +400,7 @@ export class PropulsionSystem {
    */
   public reset(preserveConfig = true): void {
     if (!preserveConfig) {
-      this.state = this.createInitialState();
+      this.state = createInitialKdsState();
       return;
     }
 
@@ -380,7 +415,10 @@ export class PropulsionSystem {
   /**
    * Gates manual translational and rotational commands according to active KDS manifolds/DPO groups.
    */
-  public filterControls(controls: ControlInputs): {
+  public filterControls(
+    controls: ControlInputs,
+    overrideChecklist = false
+  ): {
     effective: ControlInputs;
     blockedInput: boolean;
   } {
@@ -392,18 +430,19 @@ export class PropulsionSystem {
       controls.pitch !== 0 || controls.yaw !== 0 || controls.roll !== 0;
 
     const effective: ControlInputs = {
-      translateX: status.canTranslate ? controls.translateX : 0,
-      translateY: status.canTranslate ? controls.translateY : 0,
-      translateZ: status.canTranslate ? controls.translateZ : 0,
-      pitch: status.canRotate ? controls.pitch : 0,
-      yaw: status.canRotate ? controls.yaw : 0,
-      roll: status.canRotate ? controls.roll : 0,
+      translateX: status.canTranslate || overrideChecklist ? controls.translateX : 0,
+      translateY: status.canTranslate || overrideChecklist ? controls.translateY : 0,
+      translateZ: status.canTranslate || overrideChecklist ? controls.translateZ : 0,
+      pitch: status.canRotate || overrideChecklist ? controls.pitch : 0,
+      yaw: status.canRotate || overrideChecklist ? controls.yaw : 0,
+      roll: status.canRotate || overrideChecklist ? controls.roll : 0,
       precision: controls.precision,
     };
 
     const blockedInput =
-      (rawTranslationActive && !status.canTranslate) ||
-      (rawRotationActive && !status.canRotate);
+      !overrideChecklist &&
+      ((rawTranslationActive && !status.canTranslate) ||
+        (rawRotationActive && !status.canRotate));
 
     return { effective, blockedInput };
   }
@@ -411,7 +450,13 @@ export class PropulsionSystem {
   /**
    * Consumes fuel/oxidizer and helium pressure from active fed sides when thrusters fire.
    */
-  public consumePropellant(effective: ControlInputs, deltaTime: number): void {
+  public consumePropellant(
+    effective: ControlInputs,
+    deltaTime: number,
+    overrideChecklist = false,
+    translationThrust = 1,
+    rotationThrust = 1
+  ): void {
     if (deltaTime <= 0) {
       return;
     }
@@ -432,10 +477,26 @@ export class PropulsionSystem {
     const status = this.getStatus();
     const scale = effective.precision ? 0.45 : 1.0;
     const massUsed =
-      (translationAxes * TRANSLATION_FUEL_RATE_KG_PER_SEC +
-        rotationAxes * ROTATION_FUEL_RATE_KG_PER_SEC) *
+      (translationAxes * TRANSLATION_FUEL_RATE_KG_PER_SEC * translationThrust +
+        rotationAxes * ROTATION_FUEL_RATE_KG_PER_SEC * rotationThrust) *
       scale *
       deltaTime;
+
+    if (overrideChecklist) {
+      const sideAHasPropellant =
+        this.state.kdu.sideAFuKg > 0 && this.state.kdu.sideAOxKg > 0;
+      const sideBHasPropellant =
+        this.state.kdu.sideBFuKg > 0 && this.state.kdu.sideBOxKg > 0;
+      if (sideAHasPropellant && sideBHasPropellant) {
+        this.depleteSide('A', massUsed * 0.5);
+        this.depleteSide('B', massUsed * 0.5);
+      } else if (sideAHasPropellant) {
+        this.depleteSide('A', massUsed);
+      } else if (sideBHasPropellant) {
+        this.depleteSide('B', massUsed);
+      }
+      return;
+    }
 
     const drawFromSideA = status.pgsSideAReady && status.manifold1Fed;
     const drawFromSideB = status.pgsSideBReady && status.manifold2Fed;

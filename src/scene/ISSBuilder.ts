@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { DockingPortFrame } from '../physics/types';
+import { SOYUZ_PERISCOPE_LOCAL_POS } from './SoyuzBuilder';
 
 export interface DockingPortDescriptor {
   id: number;
@@ -17,7 +18,28 @@ export interface ISSModel {
   dockingPort: DockingPortFrame;
   ports: readonly DockingPortDescriptor[];
   setPortMarkersVisible: (visible: boolean) => void;
+  setSelectedPort: (portId: number | null) => void;
+  updateBlinkingPort: (enabled: boolean, timeSec: number) => void;
+  getCollisionRoot: () => THREE.Object3D | null;
   ready: Promise<void>;
+}
+
+/**
+ * Builds a world-space DockingPortFrame for any ISS port descriptor, where +Z points
+ * outward along the port normal, +Y is 12 o'clock roll up, and +X is right.
+ */
+export function buildDockingPortFrame(port: DockingPortDescriptor): DockingPortFrame {
+  const zAxis = port.normal.clone().normalize();
+  const refUp = Math.abs(zAxis.y) < 0.9 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(0, 0, -1);
+  const xAxis = new THREE.Vector3().crossVectors(refUp, zAxis).normalize();
+  const yAxis = new THREE.Vector3().crossVectors(zAxis, xAxis).normalize();
+  const basis = new THREE.Matrix4().makeBasis(xAxis, yAxis, zAxis);
+  const orientation = new THREE.Quaternion().setFromRotationMatrix(basis);
+
+  return {
+    position: port.position.clone(),
+    orientation,
+  };
 }
 
 /**
@@ -47,7 +69,7 @@ const ISS_DOCKING_PORTS: readonly DockingPortDescriptor[] = [
     name: 'Node 2 – Zenith',
     vehicles: 'HTV / Dragon / Cygnus',
     segment: 'us',
-    position: new THREE.Vector3(0, 1.65, -15.0),
+    position: new THREE.Vector3(0, 1.58, -15.0),
     normal: new THREE.Vector3(0, 1, 0)
   },
   {
@@ -65,7 +87,7 @@ const ISS_DOCKING_PORTS: readonly DockingPortDescriptor[] = [
     name: 'Rassvet',
     vehicles: 'Progress / Soyuz',
     segment: 'russian',
-    position: new THREE.Vector3(0, -7.61, 7.0),
+    position: new THREE.Vector3(0, -7.40, 7.0),
     normal: new THREE.Vector3(0, -1, 0)
   },
   {
@@ -74,7 +96,7 @@ const ISS_DOCKING_PORTS: readonly DockingPortDescriptor[] = [
     name: 'Nauka / Prichal (Pirs)',
     vehicles: 'Progress / Soyuz',
     segment: 'russian',
-    position: new THREE.Vector3(0, -5.42, 19.96),
+    position: new THREE.Vector3(0, -5.08, 19.96),
     normal: new THREE.Vector3(0, -1, 0)
   },
   {
@@ -83,7 +105,7 @@ const ISS_DOCKING_PORTS: readonly DockingPortDescriptor[] = [
     name: 'Poisk',
     vehicles: 'Progress / Soyuz',
     segment: 'russian',
-    position: new THREE.Vector3(0, 5.42, 19.96),
+    position: new THREE.Vector3(0, 5.08, 19.96),
     normal: new THREE.Vector3(0, 1, 0)
   },
   {
@@ -92,7 +114,7 @@ const ISS_DOCKING_PORTS: readonly DockingPortDescriptor[] = [
     name: 'Destiny',
     vehicles: 'HTV / Dragon / Cygnus',
     segment: 'us',
-    position: new THREE.Vector3(0, -3.2, -7.0),
+    position: new THREE.Vector3(0, -3.08, -7.0),
     normal: new THREE.Vector3(0, -1, 0)
   },
   {
@@ -101,7 +123,7 @@ const ISS_DOCKING_PORTS: readonly DockingPortDescriptor[] = [
     name: 'Node 2 – Nadir',
     vehicles: 'HTV / Dragon / Cygnus',
     segment: 'us',
-    position: new THREE.Vector3(0, -3.12, -15.0),
+    position: new THREE.Vector3(0, -3.05, -15.0),
     normal: new THREE.Vector3(0, -1, 0)
   }
 ];
@@ -382,115 +404,222 @@ function applyZoneColorCalibration(
   }
 }
 
-function createBeaconGlowTexture(): THREE.CanvasTexture {
-  const size = 64;
+export const VISUAL_TARGET_OFFSET_Y = SOYUZ_PERISCOPE_LOCAL_POS.y;
+
+interface DockingAidAssets {
+  rollFinGeom: THREE.BoxGeometry;
+  rollFinMat: THREE.MeshStandardMaterial;
+  plateGeom: THREE.CylinderGeometry;
+  plateMaterials: THREE.MeshStandardMaterial[];
+  collarBaseGeom: THREE.CylinderGeometry;
+  collarBaseMat: THREE.MeshStandardMaterial;
+  stemShaftGeom: THREE.CylinderGeometry;
+  stemShaftMat: THREE.MeshStandardMaterial;
+  crossGeom: THREE.ExtrudeGeometry;
+  blackPaintMat: THREE.MeshStandardMaterial;
+  tipStripeGeom: THREE.BoxGeometry;
+  whiteTickMat: THREE.MeshStandardMaterial;
+}
+
+/**
+ * Paints the passive circular Krest rear plate onto a single 512x512 CanvasTexture
+ * (zero coplanar overlapping meshes -> zero Z-fighting).
+ */
+function createDockingTargetPlateTexture(): THREE.CanvasTexture {
+  const size = 512;
+  const cx = size / 2;
+  const cy = size / 2;
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext('2d');
 
   if (ctx) {
-    const c = size / 2;
-    const grad = ctx.createRadialGradient(c, c, 0, c, c, c);
-    grad.addColorStop(0.0, 'rgba(255, 255, 255, 1.0)');
-    grad.addColorStop(0.3, 'rgba(255, 255, 255, 0.72)');
-    grad.addColorStop(0.7, 'rgba(255, 255, 255, 0.16)');
-    grad.addColorStop(1.0, 'rgba(255, 255, 255, 0.0)');
-    ctx.fillStyle = grad;
+    // Base matte off-white disc
+    ctx.fillStyle = '#eef1f4';
     ctx.fillRect(0, 0, size, size);
+
+    // Outer matte-black perimeter ring (r = 214..256 px)
+    ctx.beginPath();
+    ctx.arc(cx, cy, 235, 0, Math.PI * 2);
+    ctx.lineWidth = 42;
+    ctx.strokeStyle = '#141820';
+    ctx.stroke();
+
+    // 4-fold vertical/horizontal (+) U-brackets + hidden signal-red parallax bars
+    for (let i = 0; i < 4; i++) {
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate((i * Math.PI) / 2);
+
+      // Inward-pointing black U-bracket on perimeter (r = 178..216 px, width 30 px)
+      ctx.fillStyle = '#141820';
+      ctx.fillRect(-15, -216, 30, 38);
+
+      // Fine white centering slit inside U-bracket
+      ctx.fillStyle = '#eef1f4';
+      ctx.fillRect(-3.5, -220, 7, 36);
+
+      // Signal-red matte parallax bar along + axis (r = 45..162 px, width 38 px -> 0.040 m)
+      // Completely occluded head-on by the wider front black cross arm (0.050 m) at 0.46 m standoff.
+      ctx.fillStyle = '#c92a22';
+      ctx.fillRect(-19, -162, 38, 117);
+
+      ctx.restore();
+    }
+
+    // Subtle mounting fasteners along 45-deg diagonals near center hub
+    ctx.fillStyle = '#8b929a';
+    for (let i = 0; i < 4; i++) {
+      const a = Math.PI / 4 + (i * Math.PI) / 2;
+      ctx.beginPath();
+      ctx.arc(cx + Math.cos(a) * 68, cy + Math.sin(a) * 68, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
   }
 
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 8;
+  return texture;
 }
 
 /**
- * Attaches an unobtrusive optical docking target (12 o'clock roll bar,
- * 3D parallax standoff cross, and 4 orientation beacons) flush on Zvezda's aft collar.
+ * Builds a single solid 3D '+' cross mesh with smooth inner hub fillets (no intersecting arms).
  */
-function buildDockingAlignmentAid(): THREE.Group {
+function createFrontCrossGeometry(): THREE.ExtrudeGeometry {
+  const L = 0.2; // 0.40 m total span (20% smaller than 0.50 m)
+  const w = 0.025; // 0.050 m arm width (> 0.040 m rear red bar width)
+  const c = 0.047; // w + fillet radius (0.022 m)
+
+  const shape = new THREE.Shape();
+  shape.moveTo(w, L);
+  shape.lineTo(-w, L);
+  shape.lineTo(-w, c);
+  shape.quadraticCurveTo(-w, w, -c, w);
+  shape.lineTo(-L, w);
+  shape.lineTo(-L, -w);
+  shape.lineTo(-c, -w);
+  shape.quadraticCurveTo(-w, -w, -w, -c);
+  shape.lineTo(-w, -L);
+  shape.lineTo(w, -L);
+  shape.lineTo(w, -c);
+  shape.quadraticCurveTo(w, -w, c, -w);
+  shape.lineTo(L, -w);
+  shape.lineTo(L, w);
+  shape.lineTo(c, w);
+  shape.quadraticCurveTo(w, w, w, c);
+  shape.closePath();
+
+  const geom = new THREE.ExtrudeGeometry(shape, {
+    depth: 0.014,
+    bevelEnabled: false,
+    curveSegments: 8,
+  });
+  geom.translate(0, 0, -0.007);
+  return geom;
+}
+
+function createDockingAidAssets(): DockingAidAssets {
+  const plateTex = createDockingTargetPlateTexture();
+
+  const rollFinMat = new THREE.MeshStandardMaterial({
+    color: 0x222830,
+    roughness: 0.45,
+    metalness: 0.55,
+  });
+  const blackPaintMat = new THREE.MeshStandardMaterial({
+    color: 0x151920,
+    roughness: 0.62,
+    metalness: 0.14,
+  });
+  const frontFaceMat = new THREE.MeshStandardMaterial({
+    map: plateTex,
+    roughness: 0.72,
+    metalness: 0.04,
+  });
+  const collarBaseMat = new THREE.MeshStandardMaterial({
+    color: 0xb8c0c8,
+    roughness: 0.45,
+    metalness: 0.35,
+  });
+  const stemShaftMat = new THREE.MeshStandardMaterial({
+    color: 0x9aa4b2,
+    roughness: 0.4,
+    metalness: 0.65,
+  });
+  const whiteTickMat = new THREE.MeshStandardMaterial({
+    color: 0xe6ebf0,
+    roughness: 0.65,
+    metalness: 0.02,
+    polygonOffset: true,
+    polygonOffsetFactor: -4,
+    polygonOffsetUnits: -4,
+  });
+
+  return {
+    rollFinGeom: new THREE.BoxGeometry(0.12, 0.52, 0.12),
+    rollFinMat,
+    plateGeom: new THREE.CylinderGeometry(0.27, 0.27, 0.014, 40),
+    plateMaterials: [blackPaintMat, frontFaceMat, blackPaintMat],
+    collarBaseGeom: new THREE.CylinderGeometry(0.032, 0.038, 0.18, 16),
+    collarBaseMat,
+    stemShaftGeom: new THREE.CylinderGeometry(0.018, 0.018, 0.28, 14),
+    stemShaftMat,
+    crossGeom: createFrontCrossGeometry(),
+    blackPaintMat,
+    tipStripeGeom: new THREE.BoxGeometry(0.006, 0.044, 0.002),
+    whiteTickMat,
+  };
+}
+
+/**
+ * Attaches the passive 3D Russian docking target (12 o'clock roll fin and bottom-offset
+ * Krest cross target with 0.46 m parallax standoff matching the Vzor periscope line of sight).
+ */
+function buildDockingAlignmentAid(assets: DockingAidAssets): THREE.Group {
   const aid = new THREE.Group();
   aid.name = 'DockingAlignmentAid';
 
-  // Bright orange 12 o'clock (+Y) roll index fin
-  const rollFin = new THREE.Mesh(
-    new THREE.BoxGeometry(0.12, 0.52, 0.12),
-    new THREE.MeshStandardMaterial({
-      color: 0xff7a1a,
-      emissive: 0x552200,
-      roughness: 0.35,
-      metalness: 0.2
-    })
-  );
+  // Dark-steel 12 o'clock (+Y) roll index fin above the collar
+  const rollFin = new THREE.Mesh(assets.rollFinGeom, assets.rollFinMat);
   rollFin.position.set(0, 0.96, 0.02);
   aid.add(rollFin);
 
-  // 3D Standoff Alignment Cross (z = +0.42) + rear target crossplate (z = +0.02)
+  // Offset the visual Krest target to the bottom (-Y) to align with Soyuz's periscope below the collar
+  const targetGroup = new THREE.Group();
+  targetGroup.position.set(0, VISUAL_TARGET_OFFSET_Y, 0);
+
+  // 1. Single solid passive rear plate cylinder (0.27 m radius, 20% smaller, zero Z-fighting)
+  const rearPlate = new THREE.Mesh(assets.plateGeom, assets.plateMaterials);
+  rearPlate.rotation.x = Math.PI / 2;
+  rearPlate.position.z = 0.02;
+
+  // 2. Extended stepped cylindrical standoff post (0.46 m standoff depth for stronger parallax)
+  const collarBase = new THREE.Mesh(assets.collarBaseGeom, assets.collarBaseMat);
+  collarBase.rotation.x = Math.PI / 2;
+  collarBase.position.z = 0.11;
+
+  const stemShaft = new THREE.Mesh(assets.stemShaftGeom, assets.stemShaftMat);
+  stemShaft.rotation.x = Math.PI / 2;
+  stemShaft.position.z = 0.34;
+
+  // 3. Single-mesh passive matte-black '+' front cross at z = 0.48 (0.40 m span, 0.050 m arm width)
   const standoffGroup = new THREE.Group();
-  standoffGroup.position.set(0, 0, 0.42);
-  const crossMat = new THREE.MeshBasicMaterial({ color: 0xff9f2e });
-  standoffGroup.add(
-    new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.028, 0.028), crossMat),
-    new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.46, 0.028), crossMat)
-  );
+  standoffGroup.position.set(0, 0, 0.48);
+  standoffGroup.add(new THREE.Mesh(assets.crossGeom, assets.blackPaintMat));
 
-  const strutMat = new THREE.MeshStandardMaterial({
-    color: 0xa2acb9,
-    roughness: 0.45,
-    metalness: 0.75
-  });
-  for (const sx of [-0.2, 0.2]) {
-    const strut = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.42, 6), strutMat);
-    strut.rotation.x = Math.PI / 2;
-    strut.position.set(sx, 0, -0.21);
-    standoffGroup.add(strut);
+  for (const angle of [0, Math.PI / 2, Math.PI, (3 * Math.PI) / 2]) {
+    const tickHolder = new THREE.Group();
+    tickHolder.rotation.z = angle;
+    const tipStripe = new THREE.Mesh(assets.tipStripeGeom, assets.whiteTickMat);
+    tipStripe.position.set(0, 0.168, 0.0085);
+    tickHolder.add(tipStripe);
+    standoffGroup.add(tickHolder);
   }
 
-  const rearGroup = new THREE.Group();
-  rearGroup.position.set(0, 0, 0.02);
-  const rearDisc = new THREE.Mesh(
-    new THREE.CircleGeometry(0.18, 20),
-    new THREE.MeshBasicMaterial({ color: 0x0b1016 })
-  );
-  const rearCrossMat = new THREE.MeshBasicMaterial({ color: 0xedf3f8 });
-  const rearH = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.026, 0.01), rearCrossMat);
-  const rearV = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.28, 0.01), rearCrossMat);
-  rearH.position.z = 0.006;
-  rearV.position.z = 0.006;
-  rearGroup.add(rearDisc, rearH, rearV);
-
-  aid.add(standoffGroup, rearGroup);
-
-  // 4 Orientation Beacons with additive glow sprites
-  const glowTex = createBeaconGlowTexture();
-  const beacons: Array<{ pos: [number, number, number]; color: number }> = [
-    { pos: [0, 0.78, 0.06], color: 0xffaa22 },
-    { pos: [-0.78, 0, 0.06], color: 0xff3b3b },
-    { pos: [0.78, 0, 0.06], color: 0x33ee77 },
-    { pos: [0, -0.78, 0.06], color: 0xeef6ff }
-  ];
-  const beaconGeom = new THREE.SphereGeometry(0.055, 12, 12);
-
-  for (const b of beacons) {
-    const beacon = new THREE.Mesh(beaconGeom, new THREE.MeshBasicMaterial({ color: b.color }));
-    beacon.position.set(b.pos[0], b.pos[1], b.pos[2]);
-    aid.add(beacon);
-
-    const sprite = new THREE.Sprite(
-      new THREE.SpriteMaterial({
-        map: glowTex,
-        color: b.color,
-        transparent: true,
-        opacity: 0.72,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false
-      })
-    );
-    sprite.scale.set(0.45, 0.45, 1);
-    sprite.position.copy(beacon.position);
-    aid.add(sprite);
-  }
+  targetGroup.add(rearPlate, collarBase, stemShaft, standoffGroup);
+  aid.add(targetGroup);
 
   return aid;
 }
@@ -518,6 +647,56 @@ function buildPortHighlightMarkers(ports: readonly DockingPortDescriptor[]): THR
   return markers;
 }
 
+interface BlinkingPortBeacon {
+  group: THREE.Group;
+  ringMat: THREE.MeshBasicMaterial;
+  haloMat: THREE.MeshBasicMaterial;
+  coreMat: THREE.MeshBasicMaterial;
+  light: THREE.PointLight;
+}
+
+/**
+ * Builds a flashing red training beacon placed at the active TGT docking port.
+ */
+function buildBlinkingPortBeacon(): BlinkingPortBeacon {
+  const group = new THREE.Group();
+  group.name = 'BlinkingPortBeacon';
+  group.visible = false;
+
+  const ringMat = new THREE.MeshBasicMaterial({
+    color: 0xff1e1e,
+    transparent: true,
+    opacity: 0.95,
+  });
+  const innerRing = new THREE.Mesh(new THREE.TorusGeometry(0.95, 0.11, 12, 32), ringMat);
+  innerRing.position.z = 0.12;
+
+  const haloMat = new THREE.MeshBasicMaterial({
+    color: 0xff3b3b,
+    transparent: true,
+    opacity: 0.65,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const outerRing = new THREE.Mesh(new THREE.TorusGeometry(1.48, 0.09, 10, 32), haloMat);
+  outerRing.position.z = 0.15;
+
+  const coreMat = new THREE.MeshBasicMaterial({
+    color: 0xff2222,
+    transparent: true,
+    opacity: 0.95,
+  });
+  const coreSphere = new THREE.Mesh(new THREE.SphereGeometry(0.28, 16, 16), coreMat);
+  coreSphere.position.z = 0.24;
+
+  const light = new THREE.PointLight(0xff1a1a, 0, 18, 1.4);
+  light.position.set(0, 0, 0.55);
+
+  group.add(innerRing, outerRing, coreSphere, light);
+
+  return { group, ringMat, haloMat, coreMat, light };
+}
+
 /**
  * Loads the 1:1 meter-scale NASA ISS glTF binary (`/models/iss.glb`) with all
  * docking ports free, applies realistic orbital color calibration per module/zone,
@@ -527,14 +706,36 @@ export function buildISS(): ISSModel {
   const group = new THREE.Group();
   group.name = 'InternationalSpaceStation';
 
+  const aidAssets = createDockingAidAssets();
+
   const dockingPortAnchor = new THREE.Group();
   dockingPortAnchor.name = 'TargetDockingPort';
   dockingPortAnchor.position.set(0, 0, ZVEZDA_AFT_PORT_Z);
-  dockingPortAnchor.add(buildDockingAlignmentAid());
+  dockingPortAnchor.add(buildDockingAlignmentAid(aidAssets));
   group.add(dockingPortAnchor);
+
+  for (const port of ISS_DOCKING_PORTS) {
+    if (port.id === 3) {
+      continue;
+    }
+    const frame = buildDockingPortFrame(port);
+    const aidAnchor = new THREE.Group();
+    aidAnchor.name = `DockingAlignmentAid_Port_${port.id}`;
+    aidAnchor.position.copy(frame.position);
+    aidAnchor.quaternion.copy(frame.orientation);
+    aidAnchor.add(buildDockingAlignmentAid(aidAssets));
+    group.add(aidAnchor);
+  }
 
   const portMarkersGroup = buildPortHighlightMarkers(ISS_DOCKING_PORTS);
   group.add(portMarkersGroup);
+
+  const blinkingBeacon = buildBlinkingPortBeacon();
+  group.add(blinkingBeacon.group);
+
+  let selectedPort: DockingPortDescriptor | null = null;
+  let collisionRoot: THREE.Object3D | null = null;
+  const beaconZAxis = new THREE.Vector3(0, 0, 1);
 
   group.updateMatrixWorld(true);
   const portPos = new THREE.Vector3();
@@ -543,9 +744,10 @@ export function buildISS(): ISSModel {
   dockingPortAnchor.getWorldQuaternion(portQuat);
 
   const loader = new GLTFLoader();
-  const ready = loader.loadAsync('/models/iss.glb').then((gltf) => {
+  const ready = loader.loadAsync(new URL('models/iss.glb', document.baseURI).href).then((gltf) => {
     const modelRoot = gltf.scene;
     modelRoot.name = 'NASA_ISS_Model';
+    collisionRoot = modelRoot;
 
     // Rotate 180 deg around Y so Zvezda's aft port (-Z in raw USDZ) faces +Z,
     // and shift Y so the docking centerline aligns cleanly with Y = 0.
@@ -561,6 +763,9 @@ export function buildISS(): ISSModel {
       if (!(obj instanceof THREE.Mesh)) {
         return;
       }
+
+      obj.castShadow = true;
+      obj.receiveShadow = true;
 
       const path = getAncestorPath(obj, modelRoot);
       const zone = classifyZone(path);
@@ -595,6 +800,40 @@ export function buildISS(): ISSModel {
     setPortMarkersVisible: (visible: boolean) => {
       portMarkersGroup.visible = visible;
     },
+    setSelectedPort: (portId: number | null) => {
+      selectedPort =
+        portId === null ? null : ISS_DOCKING_PORTS.find((port) => port.id === portId) ?? null;
+
+      if (selectedPort) {
+        blinkingBeacon.group.position.copy(selectedPort.position);
+        blinkingBeacon.group.quaternion.setFromUnitVectors(beaconZAxis, selectedPort.normal);
+      } else {
+        blinkingBeacon.group.visible = false;
+        blinkingBeacon.light.intensity = 0;
+      }
+    },
+    updateBlinkingPort: (enabled: boolean, timeSec: number) => {
+      if (!enabled || !selectedPort) {
+        blinkingBeacon.group.visible = false;
+        blinkingBeacon.light.intensity = 0;
+        return;
+      }
+
+      const phase = (timeSec * 1.8) % 1.0;
+      const on = phase < 0.52;
+      if (on) {
+        const pulse = 0.65 + 0.35 * Math.sin((phase / 0.52) * Math.PI);
+        blinkingBeacon.group.visible = true;
+        blinkingBeacon.ringMat.opacity = 0.95;
+        blinkingBeacon.haloMat.opacity = 0.72 * pulse;
+        blinkingBeacon.coreMat.opacity = 1.0;
+        blinkingBeacon.light.intensity = 14 * pulse;
+      } else {
+        blinkingBeacon.group.visible = false;
+        blinkingBeacon.light.intensity = 0;
+      }
+    },
+    getCollisionRoot: () => collisionRoot,
     ready
   };
 }

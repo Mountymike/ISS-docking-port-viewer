@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { SIMULATION_CONFIG, type SimulationConfig } from '../config/simulationConfig';
 import type { SpacecraftState } from '../physics/types';
+import { SOYUZ_PERISCOPE_LOCAL_POS } from './SoyuzBuilder';
 
 /**
  * Generates a procedural orbital IBL environment map (dark cosmic zenith, sunlit blue
@@ -31,7 +32,7 @@ function createOrbitalEnvironment(renderer: THREE.WebGLRenderer): THREE.WebGLRen
     new THREE.SphereGeometry(20, 32, 16, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2)
   );
   const earthMat = track(
-    new THREE.MeshBasicMaterial({ color: 0x2d74c8, side: THREE.BackSide })
+    new THREE.MeshBasicMaterial({ color: 0x3e556b, side: THREE.BackSide })
   );
   envScene.add(new THREE.Mesh(earthGeom, earthMat));
 
@@ -39,7 +40,7 @@ function createOrbitalEnvironment(renderer: THREE.WebGLRenderer): THREE.WebGLRen
   const limbGeom = track(new THREE.CylinderGeometry(19.5, 19.5, 5.5, 32, 1, true));
   const limbMat = track(
     new THREE.MeshBasicMaterial({
-      color: 0x9cc6f0,
+      color: 0xbfd0dc,
       transparent: true,
       opacity: 0.45,
       side: THREE.BackSide
@@ -92,6 +93,10 @@ export class SceneManager {
   private readonly container: HTMLElement;
   private readonly resizeObserver: ResizeObserver;
   private readonly envRenderTarget: THREE.WebGLRenderTarget;
+  private readonly smisSpotlight: THREE.SpotLight;
+  private readonly periscopeOffsetLocal = SOYUZ_PERISCOPE_LOCAL_POS;
+  private readonly scratchCameraOffset = new THREE.Vector3();
+  private readonly defaultUp = new THREE.Vector3(0, 1, 0);
 
   private readonly handleResize = (): void => {
     const width = this.container.clientWidth;
@@ -107,7 +112,7 @@ export class SceneManager {
   constructor(container: HTMLElement, config: SimulationConfig = SIMULATION_CONFIG) {
     this.container = container;
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x020409);
+    this.scene.background = new THREE.Color(0x000000);
 
     const width = Math.max(container.clientWidth, 1);
     const height = Math.max(container.clientHeight, 1);
@@ -119,12 +124,21 @@ export class SceneManager {
       config.cameraFar
     );
 
-    // Subtle Soyuz docking headlight attached to the spacecraft camera looking along -Z
-    const dockingSpot = new THREE.SpotLight(0xdff0ff, 2.5, 55, Math.PI / 5, 0.45, 1.2);
+    // Subtle short-range Soyuz docking headlight attached to the spacecraft camera looking along -Z
+    const dockingSpot = new THREE.SpotLight(0xdff0ff, 1.1, 32, Math.PI / 5, 0.45, 1.2);
     dockingSpot.position.set(0, 0, 0);
     dockingSpot.target.position.set(0, 0, -10);
     this.camera.add(dockingSpot);
     this.camera.add(dockingSpot.target);
+
+    // SMIS periscope night-docking flashlight controlled via OVP -> C17
+    this.smisSpotlight = new THREE.SpotLight(0xf4fbff, 0, 220, Math.PI / 8, 0.5, 0.7);
+    this.smisSpotlight.position.set(0, 0, 0);
+    this.smisSpotlight.target.position.set(0, 0, -10);
+    this.smisSpotlight.visible = false;
+    this.camera.add(this.smisSpotlight);
+    this.camera.add(this.smisSpotlight.target);
+
     this.scene.add(this.camera);
 
     this.renderer = new THREE.WebGLRenderer({
@@ -135,11 +149,13 @@ export class SceneManager {
     this.renderer.setSize(width, height, false);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.15;
+    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     this.envRenderTarget = createOrbitalEnvironment(this.renderer);
     this.scene.environment = this.envRenderTarget.texture;
-    this.scene.environmentIntensity = 0.85;
+    this.scene.environmentIntensity = 0.65;
 
     container.appendChild(this.renderer.domElement);
 
@@ -148,13 +164,39 @@ export class SceneManager {
     window.addEventListener('resize', this.handleResize);
   }
 
+  /**
+   * Adjusts orbital IBL reflection intensity (e.g., lowered during orbital night eclipse).
+   */
+  public setEnvironmentIntensity(intensity: number): void {
+    this.scene.environmentIntensity = Math.max(0.05, Math.min(1.2, intensity));
+  }
+
+  /**
+   * Toggle the SMIS forward periscope flashlight for night docking.
+   */
+  public setSmisLightEnabled(enabled: boolean): void {
+    this.smisSpotlight.visible = enabled;
+    this.smisSpotlight.intensity = enabled ? 14.0 : 0;
+  }
+
   public add(object: THREE.Object3D): void {
     this.scene.add(object);
   }
 
   public syncCamera(state: Readonly<SpacecraftState>): void {
-    this.camera.position.copy(state.position);
+    this.camera.up.copy(this.defaultUp);
+    this.scratchCameraOffset.copy(this.periscopeOffsetLocal).applyQuaternion(state.orientation);
+    this.camera.position.copy(state.position).add(this.scratchCameraOffset);
     this.camera.quaternion.copy(state.orientation);
+  }
+
+  /**
+   * Positions the camera at an arbitrary world point and aim target for external/third-person replay.
+   */
+  public setExternalCamera(position: THREE.Vector3, lookAt: THREE.Vector3, up?: THREE.Vector3): void {
+    this.camera.position.copy(position);
+    this.camera.up.copy(up ?? this.defaultUp);
+    this.camera.lookAt(lookAt);
   }
 
   public render(): void {

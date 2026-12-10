@@ -79,6 +79,22 @@ describe('PropulsionSystem', () => {
     expect(gated.effective.translateZ).toBe(0);
   });
 
+  it('lets the checklist override bypass control gating and still consume available propellant', () => {
+    const kds = new PropulsionSystem();
+    const requestedControls: ControlInputs = { ...IDLE_CONTROLS, translateZ: 1, yaw: 1 };
+    const overridden = kds.filterControls(requestedControls, true);
+
+    expect(overridden.blockedInput).toBe(false);
+    expect(overridden.effective.translateZ).toBe(1);
+    expect(overridden.effective.yaw).toBe(1);
+
+    const before = kds.getState();
+    kds.consumePropellant(overridden.effective, 1, true);
+    const after = kds.getState();
+    expect(after.kdu.sideAFuKg).toBeLessThan(before.kdu.sideAFuKg);
+    expect(after.kdu.sideBFuKg).toBeLessThan(before.kdu.sideBFuKg);
+  });
+
   it('allows EK3 cross-feed to pressurize Manifold 2 from Side A helium/propellant', () => {
     const kds = new PropulsionSystem();
     kds.execute('PGS_M1_OPEN');
@@ -95,17 +111,28 @@ describe('PropulsionSystem', () => {
     expect(kds.getStatus().m2ThrustersActive).toBe(true);
   });
 
-  it('flags SKD caution warning when Main Engine is switched ON', () => {
+  it('flags SKD caution warning and engages K5/K6 when Main Engine is switched ON/OFF', () => {
     const kds = new PropulsionSystem();
     kds.applyQuickReady();
     expect(kds.getStatus().preflightComplete).toBe(true);
     expect(kds.getStatus().skdWarning).toBe(false);
 
     kds.execute('SKD_ON');
-    const status = kds.getStatus();
-    expect(status.skdWarning).toBe(true);
-    expect(status.preflightSteps.skdSafe).toBe(false);
-    expect(status.preflightComplete).toBe(false);
+    const statusOn = kds.getStatus();
+    const stateOn = kds.getState();
+    expect(statusOn.skdWarning).toBe(true);
+    expect(statusOn.preflightSteps.skdSafe).toBe(false);
+    expect(statusOn.preflightComplete).toBe(false);
+    expect(stateOn.skd.k5).toBe(true);
+    expect(stateOn.skd.k6).toBe(true);
+
+    kds.execute('SKD_OFF');
+    const statusOff = kds.getStatus();
+    const stateOff = kds.getState();
+    expect(statusOff.skdWarning).toBe(false);
+    expect(statusOff.preflightSteps.skdSafe).toBe(true);
+    expect(stateOff.skd.k5).toBe(false);
+    expect(stateOff.skd.k6).toBe(false);
   });
 
   it('consumes propellant and helium pressure while thrusters fire and refills on reset', () => {
