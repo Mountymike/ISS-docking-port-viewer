@@ -16,7 +16,7 @@ A lightweight, browser-based 3D 6-DOF spacecraft rendezvous and docking simulato
   - Circular optical periscope reticle (`V` / `PORT` toggles ISS docking ports `1`–`8`).
   - Authentic `4:3` black-screen MFD hardware bezel with 6+6 dynamic softkeys, `SEL` / `MNU` bezel buttons, Section 5.3 preflight KDS screens (`PGS`, `KDU`, `DPO`, `SKD` with thruster gating), plus `IDS`, `DOCK`, `MENU`, and `KEYS` displays.
 
-## Controls
+## Controls 
 
 | Mode | Keys | Action |
 | :--- | :--- | :--- |
