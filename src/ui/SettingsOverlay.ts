@@ -18,6 +18,7 @@ import type { DockingPortDescriptor } from '../scene/ISSBuilder';
 export interface SettingsOverlayCallbacks {
   onOpen?: () => void;
   onSaveForSession: (settings: UserSettings) => void;
+  onSaveProfileSettings?: (settings: UserSettings) => void;
   onLaunchPresetScenario: (presetId: string) => BuiltPresetScenario;
   onGenerateScenario: (config: ScenarioGeneratorConfig) => GeneratedScenario;
   onResetStandardScenario: () => void;
@@ -186,7 +187,7 @@ export class SettingsOverlay {
 
               <div class="settings-actions">
                 <button type="button" data-action="session">Save for session</button>
-                <button type="button" data-action="default">Make new default</button>
+                <button type="button" data-action="default">Save to profile</button>
               </div>
               <p class="settings-status" data-el="settings-status" role="status" aria-live="polite"></p>
             </form>
@@ -359,12 +360,16 @@ export class SettingsOverlay {
       const settings = this.readForm();
       if (!settings) return;
       try {
-        saveDefaultUserSettings(settings);
+        if (this.callbacks.onSaveProfileSettings) {
+          this.callbacks.onSaveProfileSettings(settings);
+        } else {
+          saveDefaultUserSettings(settings);
+        }
         this.callbacks.onSaveForSession(settings);
-        this.showStatus('Settings applied and saved as the new default.');
+        this.showStatus('Settings applied and saved to profile.');
       } catch (error) {
-        console.error('Could not save simulator settings as the default.', error);
-        this.showStatus('Could not save the default. Check browser storage settings.');
+        console.error('Could not save profile settings.', error);
+        this.showStatus('Could not save profile settings.');
       }
     });
 
@@ -441,6 +446,11 @@ export class SettingsOverlay {
         </div>
       </div>
     `;
+  }
+
+  public setSettings(settings: UserSettings): void {
+    this.writeForm(settings);
+    this.showStatus('');
   }
 
   public setTab(tab: SettingsTab): void {

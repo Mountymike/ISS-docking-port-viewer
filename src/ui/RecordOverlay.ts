@@ -1,3 +1,5 @@
+import { getAvatarById } from '../profiles/avatars';
+import type { PilotProfile, ProfileId, StoredFlightSummary } from '../profiles/ProfileTypes';
 import {
   computeMaxAllowedSpeedMps,
   type FlightEvaluation,
@@ -22,6 +24,14 @@ export interface RecordOverlayCallbacks {
   }) => void;
   onExportCsv: () => void;
   onExportJson: () => void;
+  onSelectHistoryFlight?: (
+    summary: StoredFlightSummary,
+    action: 'replay' | 'csv' | 'json' | 'delete'
+  ) => void;
+  onFilterHistory?: (filter: ProfileId | 'all') => void;
+  onRefreshHistory?: () => void;
+  onExportBundle?: () => void;
+  onImportJson?: (jsonText: string) => void;
 }
 
 const RECORDER_META_STORAGE_KEY = 'iss-docking-recorder-meta';
@@ -55,6 +65,12 @@ export class RecordOverlay {
   private readonly camSelectEl: HTMLSelectElement;
   private readonly showPathCheckEl: HTMLInputElement;
   private readonly showConesCheckEl: HTMLInputElement;
+  private readonly historyFiltersEl: HTMLElement;
+  private readonly historyListEl: HTMLElement;
+  private readonly importFileInputEl: HTMLInputElement;
+  private historyFilter: ProfileId | 'all' = 'all';
+  private historyProfiles: PilotProfile[] = [];
+  private historyFlights: StoredFlightSummary[] = [];
 
   private readonly replayDockEl: HTMLElement;
   private readonly replayHudPanelEl: HTMLElement;
@@ -183,6 +199,28 @@ export class RecordOverlay {
                 <button type="button" data-action="export-json">Export JSON</button>
               </div>
             </section>
+
+            <section class="settings-section record-history-section">
+              <div class="record-history-header">
+                <h3 class="cl-section-title">COMBINED FLIGHT LOGBOOK</h3>
+                <div class="record-history-tools">
+                  <button type="button" class="profile-paper-btn" data-action="refresh-history" title="Refresh &amp; sync saved flights">↻ Refresh</button>
+                  <button type="button" class="profile-paper-btn" data-action="export-bundle" title="Export all saved crew flights into one shareable JSON bundle">Export Bundle</button>
+                  <button type="button" class="profile-paper-btn" data-action="import-json" title="Import a single JSON flight or a crew bundle JSON">Import JSON</button>
+                  <input type="file" accept=".json,application/json" data-el="rec-import-file" hidden />
+                </div>
+              </div>
+              <div class="record-history-filters" data-el="rec-history-filters">
+                <button type="button" class="record-filter-btn is-active" data-filter="all">All Crew</button>
+                <button type="button" class="record-filter-btn" data-filter="mickey">Mickey</button>
+                <button type="button" class="record-filter-btn" data-filter="ruben">Ruben</button>
+                <button type="button" class="record-filter-btn" data-filter="meike">Meike</button>
+                <button type="button" class="record-filter-btn" data-filter="guest">Guest</button>
+              </div>
+              <div class="record-history-list" data-el="rec-history-list">
+                <p class="record-history-empty">No saved flights logged yet.</p>
+              </div>
+            </section>
           </div>
         </article>
       </div>
@@ -288,6 +326,9 @@ export class RecordOverlay {
     this.camSelectEl = layer.querySelector<HTMLSelectElement>('[data-el="rec-cam-select"]')!;
     this.showPathCheckEl = layer.querySelector<HTMLInputElement>('[data-el="rec-show-path"]')!;
     this.showConesCheckEl = layer.querySelector<HTMLInputElement>('[data-el="rec-show-cones"]')!;
+    this.historyFiltersEl = layer.querySelector('[data-el="rec-history-filters"]')!;
+    this.historyListEl = layer.querySelector('[data-el="rec-history-list"]')!;
+    this.importFileInputEl = layer.querySelector<HTMLInputElement>('[data-el="rec-import-file"]')!;
 
     this.replayDockEl = layer.querySelector('[data-el="replay-dock"]')!;
     this.replayHudPanelEl = layer.querySelector('[data-el="replay-hud-panel"]')!;
@@ -360,6 +401,51 @@ export class RecordOverlay {
     });
     layer.querySelector('[data-action="export-json"]')!.addEventListener('click', () => {
       this.callbacks.onExportJson();
+    });
+
+    layer.querySelector('[data-action="refresh-history"]')!.addEventListener('click', () => {
+      this.callbacks.onRefreshHistory?.();
+    });
+
+    layer.querySelector('[data-action="export-bundle"]')!.addEventListener('click', () => {
+      this.callbacks.onExportBundle?.();
+    });
+
+    this.historyFiltersEl.addEventListener('click', (e) => {
+      const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-filter]');
+      if (!btn) return;
+      const filter = btn.dataset.filter as ProfileId | 'all' | undefined;
+      if (!filter) return;
+      this.historyFilter = filter;
+      this.historyFiltersEl.querySelectorAll<HTMLElement>('.record-filter-btn').forEach((el) => {
+        el.classList.toggle('is-active', el.dataset.filter === filter);
+      });
+      this.callbacks.onFilterHistory?.(filter);
+    });
+
+    layer.querySelector('[data-action="import-json"]')!.addEventListener('click', () => {
+      this.importFileInputEl.value = '';
+      this.importFileInputEl.click();
+    });
+
+    this.importFileInputEl.addEventListener('change', () => {
+      const file = this.importFileInputEl.files?.[0];
+      if (!file) return;
+      void file.text().then((text) => {
+        this.callbacks.onImportJson?.(text);
+      });
+    });
+
+    this.historyListEl.addEventListener('click', (e) => {
+      const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-hist-id][data-hist-action]');
+      if (!btn) return;
+      const id = btn.dataset.histId;
+      const action = btn.dataset.histAction as 'replay' | 'csv' | 'json' | 'delete' | undefined;
+      if (!id || !action) return;
+      const summary = this.historyFlights.find((f) => f.id === id);
+      if (summary) {
+        this.callbacks.onSelectHistoryFlight?.(summary, action);
+      }
     });
 
     this.camSelectEl.addEventListener('change', () => {
@@ -469,6 +555,87 @@ export class RecordOverlay {
     });
 
     window.addEventListener('keydown', this.handleKeyDown);
+  }
+
+  public setActiveProfileName(name: string): void {
+    this.callsignInputEl.value = name;
+    this.saveMeta();
+  }
+
+  public setHistoryProfiles(profiles: readonly PilotProfile[]): void {
+    this.historyProfiles = profiles.map((p) => ({ ...p, settings: { ...p.settings } }));
+    if (this.historyFlights.length > 0) {
+      this.setFlightHistory(this.historyFlights, false);
+    }
+  }
+
+  public getHistoryFilter(): ProfileId | 'all' {
+    return this.historyFilter;
+  }
+
+  public setFlightHistory(
+    flights: readonly StoredFlightSummary[],
+    loading = false,
+    message?: string
+  ): void {
+    this.historyFlights = [...flights];
+    if (loading) {
+      this.historyListEl.innerHTML = `<p class="record-history-empty">${escapeHtmlText(message || 'Loading saved flights…')}</p>`;
+      return;
+    }
+    if (flights.length === 0) {
+      this.historyListEl.innerHTML = `<p class="record-history-empty">${escapeHtmlText(message || 'No saved flights in this view yet.')}</p>`;
+      return;
+    }
+
+    this.historyListEl.innerHTML = flights
+      .map((f) => {
+        const dt = formatHistoryDate(f.createdAtMs || f.startedAtIso);
+        const owner = this.historyProfiles.find((p) => p.id === f.profileId);
+        const ownerName = owner ? owner.name : f.profileId.toUpperCase();
+        const ownerAvatar = getAvatarById(owner?.avatarId ?? 'astro-espresso');
+        const outcome = f.evaluation.crashed
+          ? '<span class="record-hist-pill crash">CRASH</span>'
+          : f.evaluation.docked
+            ? '<span class="record-hist-pill ok">DOCKED</span>'
+            : '<span class="record-hist-pill">LOG</span>';
+        const archiveTag =
+          f.source === 'archive'
+            ? '<span class="record-hist-archive">ARCHIVE</span>'
+            : f.source === 'cloud' || f.synced
+              ? '<span class="record-hist-cloud" title="Synced across devices via Cloudflare">☁</span>'
+              : '';
+        const deleteBtn =
+          f.source === 'archive'
+            ? ''
+            : `<button type="button" class="is-del" data-hist-id="${escapeHtmlText(f.id)}" data-hist-action="delete" title="Delete saved flight">✕</button>`;
+
+        return `
+          <div class="record-history-item">
+            <div class="record-history-meta">
+              <div class="record-history-top">
+                ${outcome}
+                <span class="record-hist-pilot">
+                  <span class="record-hist-avatar">${ownerAvatar.svg}</span>
+                  <span>${escapeHtmlText(ownerName)}</span>
+                </span>
+                <strong>${escapeHtmlText(f.meta.blockNr)} · ${escapeHtmlText(f.meta.portLabel)}</strong>
+                ${archiveTag}
+              </div>
+              <div class="record-history-sub">
+                ${escapeHtmlText(dt)} · ${f.evaluation.score}/100 · ${formatTime(f.evaluation.durationSec)} · ${f.sampleCount} pts
+              </div>
+            </div>
+            <div class="record-history-btns">
+              <button type="button" data-hist-id="${escapeHtmlText(f.id)}" data-hist-action="replay" title="Load &amp; watch 3D replay">Replay</button>
+              <button type="button" data-hist-id="${escapeHtmlText(f.id)}" data-hist-action="csv" title="Export CSV">CSV</button>
+              <button type="button" data-hist-id="${escapeHtmlText(f.id)}" data-hist-action="json" title="Export JSON">JSON</button>
+              ${deleteBtn}
+            </div>
+          </div>
+        `;
+      })
+      .join('');
   }
 
   public setOpen(open: boolean): void {
@@ -754,5 +921,28 @@ export class RecordOverlay {
     } catch {
       // Ignore storage write errors
     }
+  }
+}
+
+function escapeHtmlText(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function formatHistoryDate(tsOrIso: number | string): string {
+  try {
+    const d = new Date(tsOrIso);
+    if (Number.isNaN(d.getTime())) return '';
+    return d.toLocaleString(undefined, {
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return '';
   }
 }

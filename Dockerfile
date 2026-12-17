@@ -8,6 +8,7 @@ RUN if [ -f package-lock.json ]; then npm ci; else npm install --no-audit --no-f
 COPY tsconfig.json vite.config.ts index.html ./
 COPY public ./public
 COPY src ./src
+COPY functions ./functions
 
 RUN npm run typecheck && npm run build
 

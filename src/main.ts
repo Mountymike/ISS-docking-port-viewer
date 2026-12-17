@@ -1,12 +1,18 @@
 import * as THREE from 'three';
 import './styles.css';
 import { SIMULATION_CONFIG } from './config/simulationConfig';
-import { readDefaultUserSettings, type UserSettings } from './config/userSettings';
+import {
+  DEFAULT_USER_SETTINGS,
+  readDefaultUserSettings,
+  type UserSettings,
+} from './config/userSettings';
 import { InputController } from './input/InputController';
 import { ISSCollisionMesh } from './physics/CollisionDetector';
 import { PropulsionSystem } from './physics/PropulsionSystem';
 import { SpacecraftPhysics } from './physics/SpacecraftPhysics';
 import type { AxisInput, ControlInputs, TelemetryData } from './physics/types';
+import { ProfileStore } from './profiles/ProfileStore';
+import type { PilotProfile, ProfileId } from './profiles/ProfileTypes';
 import { FlightRecorder, type FlightRecording } from './recording/FlightRecorder';
 import { buildDockingPortFrame, buildISS } from './scene/ISSBuilder';
 import { SceneManager } from './scene/SceneManager';
@@ -21,6 +27,7 @@ import {
 import { ChecklistOverlay } from './ui/ChecklistOverlay';
 import { HudController } from './ui/HudController';
 import { PortsOverlay } from './ui/PortsOverlay';
+import { ProfileOverlay } from './ui/ProfileOverlay';
 import { RecordOverlay, type ReplayCameraMode } from './ui/RecordOverlay';
 import { SettingsOverlay } from './ui/SettingsOverlay';
 import { VzorOverlay } from './ui/VzorOverlay';
@@ -51,7 +58,10 @@ function bootstrap(): void {
   const physics = new SpacecraftPhysics(iss.dockingPort, SIMULATION_CONFIG);
   const propulsion = new PropulsionSystem();
   const flightRecorder = new FlightRecorder();
-  let activeSettings: UserSettings = readDefaultUserSettings();
+  const profileStore = new ProfileStore();
+  let activeProfile: PilotProfile = profileStore.getProfile('mickey');
+  let activeReplayRecording: FlightRecording | null = null;
+  let activeSettings: UserSettings = readDefaultUserSettings() ?? { ...DEFAULT_USER_SETTINGS };
   physics.setFlightFeelMultipliers(activeSettings);
 
   // 3. Initialize Vzor periscope monitor overlay, 4:3 MFD HUD, and keyboard controller
@@ -221,6 +231,74 @@ function bootstrap(): void {
 
   let portsOverlay!: PortsOverlay;
   let recordOverlay!: RecordOverlay;
+  let profileOverlay!: ProfileOverlay;
+
+  const applyProfileSettings = (nextSettings: UserSettings): void => {
+    activeSettings = nextSettings;
+    physics.setFlightFeelMultipliers(nextSettings);
+    viewportContainer.classList.toggle('is-inverted', nextSettings.invertPeriscope);
+    hud.setMfdInversion(nextSettings.invertMfdTranslation, nextSettings.invertMfdRotation);
+  };
+
+  let historyRequestToken = 0;
+  const refreshProfileHistory = async (
+    filter: ProfileId | 'all' = recordOverlay.getHistoryFilter()
+  ): Promise<void> => {
+    const token = ++historyRequestToken;
+    const flights = await profileStore.listFlights(filter);
+    if (token === historyRequestToken) {
+      recordOverlay.setFlightHistory(flights);
+    }
+  };
+
+  const enterReplayWithRecording = (
+    rec: FlightRecording,
+    cameraMode: ReplayCameraMode,
+    showPath: boolean,
+    showCones: boolean
+  ): void => {
+    if (rec.samples.length === 0) {
+      return;
+    }
+    activeReplayRecording = rec;
+    clearTrajectoryLine();
+    trajectoryLine = buildTrajectoryLine(rec.samples);
+    trajectoryLine.visible = showPath;
+    sceneManager.add(trajectoryLine);
+
+    const recordedPort = iss.ports.find((p) => p.id === rec.meta.portId);
+    const portFrame = recordedPort ? buildDockingPortFrame(recordedPort) : iss.dockingPort;
+    replayState.basePortPosition.copy(portFrame.position);
+    replayState.basePortOrientation.copy(portFrame.orientation);
+    replayState.targetPortPosition.copy(portFrame.position);
+    replayState.targetPortOrientation.copy(portFrame.orientation);
+
+    clearAlignmentCones();
+    alignmentCones = buildAlignmentCones(120);
+    alignmentCones.position.copy(portFrame.position);
+    alignmentCones.quaternion.copy(portFrame.orientation);
+    alignmentCones.visible = showCones;
+    iss.group.add(alignmentCones);
+
+    replayState.active = true;
+    replayState.playing = true;
+    replayState.timeSec = 0;
+    replayState.cameraMode = cameraMode;
+    replayState.showPath = showPath;
+    replayState.showCones = showCones;
+
+    recordOverlay.setOpen(false);
+    recordOverlay.setReplayRecording(rec);
+    recordOverlay.setReplayState(
+      true,
+      true,
+      0,
+      rec.evaluation.durationSec,
+      replayState.speed,
+      cameraMode,
+      showCones
+    );
+  };
 
   const hud = new HudController(hudContainer, {
     onReset: resetSimulation,
@@ -277,10 +355,20 @@ function bootstrap(): void {
       recordOverlay.setOpen(false);
     },
     onSaveForSession: (nextSettings) => {
-      activeSettings = nextSettings;
-      physics.setFlightFeelMultipliers(nextSettings);
-      viewportContainer.classList.toggle('is-inverted', nextSettings.invertPeriscope);
-      hud.setMfdInversion(nextSettings.invertMfdTranslation, nextSettings.invertMfdRotation);
+      applyProfileSettings(nextSettings);
+    },
+    onSaveProfileSettings: (nextSettings) => {
+      applyProfileSettings(nextSettings);
+      const targetId = activeProfile.id;
+      void profileStore.updateProfile(targetId, { settings: nextSettings }).then((updated) => {
+        if (activeProfile.id === targetId) {
+          activeProfile = updated;
+        }
+        profileOverlay.setProfiles(profileStore.getProfiles());
+        if (activeProfile.id === targetId) {
+          profileOverlay.setActiveProfile(updated);
+        }
+      });
     },
     onLaunchPresetScenario: (presetId) => {
       exitReplay();
@@ -411,12 +499,18 @@ function bootstrap(): void {
       checklist.setOpen(false);
       settings.setOpen(false);
       portsOverlay.setOpen(false);
+      void refreshProfileHistory();
     },
     onToggleRecord: ({ blockNr, callsign }) => {
       if (flightRecorder.isRecording()) {
         const completed = flightRecorder.stop();
         recordOverlay.setRecordingState(false, 0, 0);
         recordOverlay.setCompletedRecording(completed);
+        if (completed) {
+          activeReplayRecording = completed;
+          const ownerId = activeProfile.id;
+          void profileStore.saveFlight(ownerId, completed).then(() => refreshProfileHistory());
+        }
       } else {
         exitReplay();
         if (selectedPortId === 0) {
@@ -441,52 +535,14 @@ function bootstrap(): void {
       }
     },
     onEnterReplay: (cameraMode, showPath, showCones) => {
-      const rec = flightRecorder.getLastRecording();
-      if (!rec || rec.samples.length === 0) {
-        return;
+      const rec = activeReplayRecording ?? flightRecorder.getLastRecording();
+      if (rec) {
+        enterReplayWithRecording(rec, cameraMode, showPath, showCones);
       }
-
-      clearTrajectoryLine();
-      trajectoryLine = buildTrajectoryLine(rec.samples);
-      trajectoryLine.visible = showPath;
-      sceneManager.add(trajectoryLine);
-
-      const recordedPort = iss.ports.find((p) => p.id === rec.meta.portId);
-      const portFrame = recordedPort ? buildDockingPortFrame(recordedPort) : iss.dockingPort;
-      replayState.basePortPosition.copy(portFrame.position);
-      replayState.basePortOrientation.copy(portFrame.orientation);
-      replayState.targetPortPosition.copy(portFrame.position);
-      replayState.targetPortOrientation.copy(portFrame.orientation);
-
-      clearAlignmentCones();
-      alignmentCones = buildAlignmentCones(120);
-      alignmentCones.position.copy(portFrame.position);
-      alignmentCones.quaternion.copy(portFrame.orientation);
-      alignmentCones.visible = showCones;
-      iss.group.add(alignmentCones);
-
-      replayState.active = true;
-      replayState.playing = true;
-      replayState.timeSec = 0;
-      replayState.cameraMode = cameraMode;
-      replayState.showPath = showPath;
-      replayState.showCones = showCones;
-
-      recordOverlay.setOpen(false);
-      recordOverlay.setReplayRecording(rec);
-      recordOverlay.setReplayState(
-        true,
-        true,
-        0,
-        rec.evaluation.durationSec,
-        replayState.speed,
-        cameraMode,
-        showCones
-      );
     },
     onExitReplay: exitReplay,
     onReplayControl: (action) => {
-      const rec = flightRecorder.getLastRecording();
+      const rec = activeReplayRecording ?? flightRecorder.getLastRecording();
       const dur = rec?.evaluation.durationSec ?? 0;
 
       if (action.playing !== undefined) {
@@ -518,7 +574,7 @@ function bootstrap(): void {
       }
     },
     onExportCsv: () => {
-      const rec = flightRecorder.getLastRecording();
+      const rec = activeReplayRecording ?? flightRecorder.getLastRecording();
       if (rec) {
         downloadRecordingFile(
           buildRecordingFilename(rec, 'csv'),
@@ -528,7 +584,7 @@ function bootstrap(): void {
       }
     },
     onExportJson: () => {
-      const rec = flightRecorder.getLastRecording();
+      const rec = activeReplayRecording ?? flightRecorder.getLastRecording();
       if (rec) {
         downloadRecordingFile(
           buildRecordingFilename(rec, 'json'),
@@ -537,6 +593,118 @@ function bootstrap(): void {
         );
       }
     },
+    onFilterHistory: (filter) => {
+      void refreshProfileHistory(filter);
+    },
+    onRefreshHistory: () => {
+      void refreshProfileHistory();
+    },
+    onExportBundle: () => {
+      void profileStore.exportAllFlightsBundle().then((bundle) => {
+        downloadRecordingFile(
+          'soyuz_crew_flight_bundle.json',
+          JSON.stringify(bundle, null, 2),
+          'application/json;charset=utf-8'
+        );
+      });
+    },
+    onImportJson: (jsonText) => {
+      void profileStore
+        .importJsonPayload(jsonText, activeProfile.id)
+        .then(({ importedCount, latestRecording }) => {
+          if (latestRecording) {
+            activeReplayRecording = latestRecording;
+            recordOverlay.setCompletedRecording(latestRecording);
+          }
+          if (importedCount === 0) {
+            recordOverlay.setFlightHistory([], false, 'All entries in this bundle were already imported.');
+            setTimeout(() => {
+              void refreshProfileHistory();
+            }, 1800);
+          } else {
+            void refreshProfileHistory();
+          }
+        })
+        .catch((err) => {
+          console.error('Could not import flight JSON:', err);
+          recordOverlay.setFlightHistory([], false, 'Invalid JSON flight or bundle file.');
+        });
+    },
+    onSelectHistoryFlight: (summary, action) => {
+      if (action === 'delete') {
+        void profileStore.deleteFlight(summary).then(() => refreshProfileHistory());
+        return;
+      }
+      void profileStore.loadFlightRecording(summary).then((loaded) => {
+        if (!loaded) {
+          recordOverlay.setFlightHistory([], false, 'Could not load flight replay data.');
+          void refreshProfileHistory();
+          return;
+        }
+        activeReplayRecording = loaded;
+        recordOverlay.setCompletedRecording(loaded);
+        if (action === 'replay') {
+          enterReplayWithRecording(
+            loaded,
+            replayState.cameraMode,
+            replayState.showPath,
+            replayState.showCones
+          );
+        } else if (action === 'csv') {
+          downloadRecordingFile(
+            buildRecordingFilename(loaded, 'csv'),
+            FlightRecorder.toCsv(loaded),
+            'text/csv;charset=utf-8'
+          );
+        } else if (action === 'json') {
+          downloadRecordingFile(
+            buildRecordingFilename(loaded, 'json'),
+            FlightRecorder.toJson(loaded),
+            'application/json;charset=utf-8'
+          );
+        }
+      });
+    },
+  });
+
+  profileOverlay = new ProfileOverlay(periscopePanel, profileStore.getProfiles(), {
+    onSelectProfile: (profile) => {
+      if (flightRecorder.isRecording()) {
+        const completed = flightRecorder.stop();
+        recordOverlay.setRecordingState(false, 0, 0);
+        if (completed) {
+          void profileStore.saveFlight(activeProfile.id, completed).then(() => refreshProfileHistory());
+        }
+      }
+      exitReplay();
+      activeProfile = profile;
+      activeReplayRecording = null;
+      applyProfileSettings(profile.settings);
+      settings.setSettings(profile.settings);
+      recordOverlay.setCompletedRecording(null);
+      recordOverlay.setActiveProfileName(profile.name);
+      void refreshProfileHistory();
+    },
+    onChangeAvatar: (profileId, avatarId) => {
+      void profileStore.updateProfile(profileId, { avatarId }).then((updated) => {
+        const profiles = profileStore.getProfiles();
+        profileOverlay.setProfiles(profiles);
+        recordOverlay.setHistoryProfiles(profiles);
+        if (activeProfile.id === profileId) {
+          activeProfile = updated;
+          profileOverlay.setActiveProfile(updated);
+        }
+      });
+    },
+  });
+
+  void profileStore.init().then((loadedProfiles) => {
+    profileOverlay.setCloudMode(profileStore.isCloudEnabled());
+    profileOverlay.setProfiles(loadedProfiles);
+    recordOverlay.setHistoryProfiles(loadedProfiles);
+    activeProfile = profileStore.getProfile(activeProfile.id);
+    profileOverlay.setActiveProfile(activeProfile);
+    void refreshProfileHistory();
   });
 
   // Mouse drag & wheel zoom for Free Orbit replay camera
@@ -586,9 +754,21 @@ function bootstrap(): void {
   hud.setMfdInversion(activeSettings.invertMfdTranslation, activeSettings.invertMfdRotation);
 
   const input = new InputController({
-    onReset: resetSimulation,
-    onToggleLegend: () => hud.toggleLegend(),
-    onTogglePortLabels: () => togglePortLabels()
+    onReset: () => {
+      if (!profileOverlay.isOpen()) {
+        resetSimulation();
+      }
+    },
+    onToggleLegend: () => {
+      if (!profileOverlay.isOpen()) {
+        hud.toggleLegend();
+      }
+    },
+    onTogglePortLabels: () => {
+      if (!profileOverlay.isOpen()) {
+        togglePortLabels();
+      }
+    }
   });
 
   // 4. Main deltaTime simulation and render loop
@@ -606,8 +786,14 @@ function bootstrap(): void {
     const deltaTime = Math.min(Math.max(rawDelta, 0), SIMULATION_CONFIG.maxDeltaTime);
     lastTimestamp = now;
 
+    if (profileOverlay.isOpen()) {
+      sceneManager.syncCamera(physics.getState());
+      sceneManager.render();
+      return;
+    }
+
     if (replayState.active) {
-      const rec = flightRecorder.getLastRecording();
+      const rec = activeReplayRecording ?? flightRecorder.getLastRecording();
       if (!rec || rec.samples.length === 0) {
         exitReplay();
         return;
@@ -882,9 +1068,12 @@ function bootstrap(): void {
         issPitchAngleRad
       );
       if (finished) {
+        activeReplayRecording = finished;
         recordOverlay.setRecordingState(false, finished.evaluation.durationSec, finished.samples.length);
         recordOverlay.setCompletedRecording(finished);
         recordOverlay.setOpen(true);
+        const ownerId = activeProfile.id;
+        void profileStore.saveFlight(ownerId, finished).then(() => refreshProfileHistory());
       } else {
         const qtr = Math.floor(flightRecorder.getElapsedSec() * 4);
         if (qtr !== lastRecUiQuarter) {
@@ -911,6 +1100,7 @@ function bootstrap(): void {
 
   window.addEventListener('beforeunload', () => {
     window.cancelAnimationFrame(animationFrameId);
+    profileOverlay.dispose();
     input.dispose();
     checklist.dispose();
     portsOverlay.dispose();
