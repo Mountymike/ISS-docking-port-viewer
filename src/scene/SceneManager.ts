@@ -92,21 +92,57 @@ export class SceneManager {
   private readonly renderer: THREE.WebGLRenderer;
   private readonly container: HTMLElement;
   private readonly resizeObserver: ResizeObserver;
-  private readonly envRenderTarget: THREE.WebGLRenderTarget;
+  private envRenderTarget: THREE.WebGLRenderTarget | null = null;
   private readonly smisSpotlight: THREE.SpotLight;
   private readonly periscopeOffsetLocal = SOYUZ_PERISCOPE_LOCAL_POS;
   private readonly scratchCameraOffset = new THREE.Vector3();
   private readonly defaultUp = new THREE.Vector3(0, 1, 0);
+  private lastWidth = 0;
+  private lastHeight = 0;
+  private lastDpr = 0;
+  private contextLost = false;
 
-  private readonly handleResize = (): void => {
-    const width = this.container.clientWidth;
-    const height = this.container.clientHeight;
+  private readonly syncViewportSize = (): void => {
+    const rect = this.container.getBoundingClientRect();
+    const width = Math.max(Math.round(rect.width), this.container.clientWidth);
+    const height = Math.max(Math.round(rect.height), this.container.clientHeight);
     if (width <= 0 || height <= 0) {
       return;
     }
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    if (width === this.lastWidth && height === this.lastHeight && dpr === this.lastDpr) {
+      return;
+    }
+    this.lastWidth = width;
+    this.lastHeight = height;
+    this.lastDpr = dpr;
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
+    this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(width, height, false);
+  };
+
+  private readonly handleResize = (): void => {
+    this.syncViewportSize();
+  };
+
+  private readonly handleContextLost = (event: Event): void => {
+    event.preventDefault();
+    this.contextLost = true;
+  };
+
+  private readonly handleContextRestored = (): void => {
+    this.contextLost = false;
+    this.envRenderTarget?.dispose();
+    this.envRenderTarget = null;
+    try {
+      this.envRenderTarget = createOrbitalEnvironment(this.renderer);
+      this.scene.environment = this.envRenderTarget.texture;
+    } catch (err) {
+      console.warn('Could not rebuild orbital IBL environment after context restore:', err);
+      this.scene.environment = null;
+    }
+    this.syncViewportSize();
   };
 
   constructor(container: HTMLElement, config: SimulationConfig = SIMULATION_CONFIG) {
@@ -141,23 +177,36 @@ export class SceneManager {
 
     this.scene.add(this.camera);
 
-    this.renderer = new THREE.WebGLRenderer({
-      antialias: true,
-      powerPreference: 'high-performance'
-    });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    this.renderer.setSize(width, height, false);
+    try {
+      this.renderer = new THREE.WebGLRenderer({
+        antialias: true,
+        powerPreference: 'default',
+      });
+    } catch {
+      this.renderer = new THREE.WebGLRenderer({
+        antialias: false,
+      });
+    }
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
-    this.envRenderTarget = createOrbitalEnvironment(this.renderer);
-    this.scene.environment = this.envRenderTarget.texture;
-    this.scene.environmentIntensity = 0.65;
-
     container.appendChild(this.renderer.domElement);
+    this.renderer.domElement.addEventListener('webglcontextlost', this.handleContextLost);
+    this.renderer.domElement.addEventListener('webglcontextrestored', this.handleContextRestored);
+
+    this.syncViewportSize();
+
+    try {
+      this.envRenderTarget = createOrbitalEnvironment(this.renderer);
+      this.scene.environment = this.envRenderTarget.texture;
+      this.scene.environmentIntensity = 0.65;
+    } catch (err) {
+      console.warn('Orbital IBL environment unavailable on this GPU context:', err);
+      this.scene.environment = null;
+    }
 
     this.resizeObserver = new ResizeObserver(this.handleResize);
     this.resizeObserver.observe(this.container);
@@ -200,13 +249,19 @@ export class SceneManager {
   }
 
   public render(): void {
+    if (this.contextLost) {
+      return;
+    }
+    this.syncViewportSize();
     this.renderer.render(this.scene, this.camera);
   }
 
   public dispose(): void {
     this.resizeObserver.disconnect();
     window.removeEventListener('resize', this.handleResize);
-    this.envRenderTarget.dispose();
+    this.renderer.domElement.removeEventListener('webglcontextlost', this.handleContextLost);
+    this.renderer.domElement.removeEventListener('webglcontextrestored', this.handleContextRestored);
+    this.envRenderTarget?.dispose();
     this.renderer.dispose();
     if (this.renderer.domElement.parentElement === this.container) {
       this.container.removeChild(this.renderer.domElement);

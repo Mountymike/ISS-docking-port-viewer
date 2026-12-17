@@ -345,9 +345,8 @@ function createHighResEarthTextures(): {
     tex.wrapS = THREE.RepeatWrapping;
     tex.wrapT = THREE.ClampToEdgeWrapping;
     tex.magFilter = THREE.LinearFilter;
-    tex.minFilter = THREE.LinearMipmapLinearFilter;
-    tex.generateMipmaps = true;
-    tex.anisotropy = 8;
+    tex.minFilter = THREE.LinearFilter;
+    tex.generateMipmaps = false;
     tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
     tex.needsUpdate = true;
     return tex;
@@ -703,13 +702,14 @@ export function buildSpaceEnvironment(): SpaceEnvironmentController {
           float diffuse = max(ndotl, 0.0);
 
           // Rayleigh blue limb scattering + golden sunset band at terminator
-          float fresnel = pow(1.0 - max(dot(n, v), 0.0), 3.6);
-          float terminatorBand = exp(-pow(ndotl * 7.5, 2.0));
+          float fresnel = pow(max(1e-4, 1.0 - max(dot(n, v), 0.0)), 3.6);
+          float tBand = ndotl * 7.5;
+          float terminatorBand = exp(-(tBand * tBand));
           vec3 twilightTint = vec3(1.0, 0.46, 0.18) * terminatorBand * 0.34;
 
           // Specular solar glint on ocean water
           vec3 hVec = normalize(s + v);
-          float spec = pow(max(dot(n, hVec), 0.0), 38.0) * daySample.a * 0.36 * dayFactor;
+          float spec = pow(max(1e-4, dot(n, hVec)), 38.0) * daySample.a * 0.36 * dayFactor;
 
           vec3 dayColor = daySample.rgb * (0.04 + diffuse * 1.18) + twilightTint + vec3(1.0, 0.96, 0.88) * spec;
           float nightMask = 1.0 - smoothstep(-0.16, 0.04, ndotl);
@@ -757,7 +757,8 @@ export function buildSpaceEnvironment(): SpaceEnvironmentController {
           vec4 c = texture2D(uCloudTex, vUv);
           float ndotl = dot(normalize(vWorldNormal), normalize(uSunDir));
           float lit = smoothstep(-0.14, 0.20, ndotl);
-          float termGlow = exp(-pow(ndotl * 8.0, 2.0));
+          float tCloud = ndotl * 8.0;
+          float termGlow = exp(-(tCloud * tCloud));
           vec3 dayCloud = mix(vec3(0.95, 0.98, 1.0), vec3(1.0, 0.62, 0.34), termGlow * 0.55);
           vec3 nightCloud = vec3(0.03, 0.04, 0.06);
           vec3 rgb = mix(nightCloud, dayCloud, lit);
@@ -800,7 +801,8 @@ export function buildSpaceEnvironment(): SpaceEnvironmentController {
         void main() {
           vec3 n = normalize(vWorldNormal);
           vec3 v = normalize(cameraPosition - vWorldPos);
-          float rim = pow(clamp(0.65 - dot(n, v), 0.0, 1.0), 3.0);
+          float rimBase = clamp(0.65 - dot(n, v), 0.0, 1.0);
+          float rim = rimBase * rimBase * rimBase;
           float ndotl = dot(-n, normalize(uSunDir));
           float lit = smoothstep(-0.28, 0.30, ndotl);
           vec3 dayAir = vec3(0.28, 0.58, 0.98);

@@ -19,8 +19,6 @@ export class ProfileOverlay {
   private readonly pickerDrawerEl: HTMLElement;
   private readonly pickerTargetLabelEl: HTMLElement;
   private readonly pickerGridEl: HTMLElement;
-  private readonly footerLeftEl: HTMLElement;
-  private readonly footerRightEl: HTMLElement;
   private readonly closeBtn: HTMLButtonElement;
 
   private readonly cornerPill: HTMLButtonElement;
@@ -71,11 +69,6 @@ export class ProfileOverlay {
           </div>
           <div class="profile-avatar-picker-grid" data-el="picker-grid"></div>
         </section>
-
-        <footer class="cl-footer profile-paper-footer">
-          <span data-el="prof-foot-left">NO PASSWORD REQUIRED · LOCAL BROWSER LOGBOOK</span>
-          <span data-el="prof-foot-right">SHARED REPLAYS VIA LOG ▾ EXPORT / IMPORT</span>
-        </footer>
       </article>
     `;
     document.body.appendChild(this.modalLayer);
@@ -83,8 +76,6 @@ export class ProfileOverlay {
     this.pickerDrawerEl = this.modalLayer.querySelector('[data-el="avatar-picker"]')!;
     this.pickerTargetLabelEl = this.modalLayer.querySelector('[data-el="picker-target"]')!;
     this.pickerGridEl = this.modalLayer.querySelector('[data-el="picker-grid"]')!;
-    this.footerLeftEl = this.modalLayer.querySelector('[data-el="prof-foot-left"]')!;
-    this.footerRightEl = this.modalLayer.querySelector('[data-el="prof-foot-right"]')!;
     this.closeBtn = this.modalLayer.querySelector<HTMLButtonElement>('[data-el="prof-close"]')!;
 
     const gridEl = this.modalLayer.querySelector('[data-el="prof-grid"]')!;
@@ -220,16 +211,6 @@ export class ProfileOverlay {
     this.activeProfileId = profile.id;
     this.syncCornerPill(profile);
     this.renderProfiles();
-  }
-
-  public setCloudMode(enabled: boolean): void {
-    if (enabled) {
-      this.footerLeftEl.textContent = 'SHARED CREW LOGBOOK · CLOUDFLARE SYNC ACTIVE';
-      this.footerRightEl.textContent = 'FLIGHTS & SETTINGS AUTO-SYNC ACROSS DEVICES';
-    } else {
-      this.footerLeftEl.textContent = 'NO PASSWORD REQUIRED · LOCAL BROWSER LOGBOOK';
-      this.footerRightEl.textContent = 'SHARED REPLAYS VIA LOG ▾ EXPORT / IMPORT';
-    }
   }
 
   public dispose(): void {

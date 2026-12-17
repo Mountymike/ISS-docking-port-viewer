@@ -699,7 +699,6 @@ function bootstrap(): void {
   });
 
   void profileStore.init().then((loadedProfiles) => {
-    profileOverlay.setCloudMode(profileStore.isCloudEnabled());
     profileOverlay.setProfiles(loadedProfiles);
     recordOverlay.setHistoryProfiles(loadedProfiles);
     activeProfile = profileStore.getProfile(activeProfile.id);
