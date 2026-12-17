@@ -44,11 +44,11 @@ function bootstrap(): void {
 
   // 1. Initialize 3D scene, orbital environment, and NASA ISS GLB model
   const sceneManager = new SceneManager(viewportContainer, SIMULATION_CONFIG);
-  const spaceEnv = buildSpaceEnvironment();
+  const spaceEnv = buildSpaceEnvironment({ reducedGpu: sceneManager.isReducedGpuMode });
   sceneManager.add(spaceEnv.group);
   sceneManager.setEnvironmentIntensity(0.09 + 0.56 * spaceEnv.getSunlightFactor());
 
-  const iss = buildISS();
+  const iss = buildISS({ reducedGpu: sceneManager.isReducedGpuMode });
   sceneManager.add(iss.group);
 
   const soyuzModel = buildSoyuzReplayModel();
@@ -66,6 +66,7 @@ function bootstrap(): void {
 
   // 3. Initialize Vzor periscope monitor overlay, 4:3 MFD HUD, and keyboard controller
   const vzor = new VzorOverlay(vzorContainer);
+  sceneManager.setStatusListener((msg, tone) => vzor.setWebGlStatus(msg, tone));
   vzor.setModelLoading(true);
   let issCollider: ISSCollisionMesh | null = null;
   iss.ready

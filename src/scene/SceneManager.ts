@@ -4,6 +4,18 @@ import type { SpacecraftState } from '../physics/types';
 import { SOYUZ_PERISCOPE_LOCAL_POS } from './SoyuzBuilder';
 
 /**
+ * Returns true when running inside desktop or mobile Apple Safari (not Chromium/Firefox/Edge),
+ * where ANGLE→Metal WebGL2 has strict VRAM and shader-target limits.
+ */
+export function isSafariBrowser(
+  ua = typeof navigator !== 'undefined' ? navigator.userAgent : ''
+): boolean {
+  return /^((?!chrome|chromium|crios|android|edg|opr|fxios).)*safari/i.test(ua);
+}
+
+export type WebGlStatusListener = (message: string | null, tone?: 'warn' | 'danger') => void;
+
+/**
  * Generates a procedural orbital IBL environment map (dark cosmic zenith, sunlit blue
  * Earth nadir hemisphere, cloud limb band, and solar specular hotspot) so metallic
  * surfaces, Kapton foil, and solar arrays render with realistic reflections.
@@ -89,6 +101,7 @@ function createOrbitalEnvironment(renderer: THREE.WebGLRenderer): THREE.WebGLRen
 export class SceneManager {
   public readonly scene: THREE.Scene;
   public readonly camera: THREE.PerspectiveCamera;
+  public readonly isReducedGpuMode: boolean;
   private readonly renderer: THREE.WebGLRenderer;
   private readonly container: HTMLElement;
   private readonly resizeObserver: ResizeObserver;
@@ -100,7 +113,12 @@ export class SceneManager {
   private lastWidth = 0;
   private lastHeight = 0;
   private lastDpr = 0;
+  private maxDpr: number;
   private contextLost = false;
+  private contextLossCount = 0;
+  private contextPermanentlyLost = false;
+  private restoreRafId: number | null = null;
+  private statusListener: WebGlStatusListener | null = null;
 
   private readonly syncViewportSize = (): void => {
     const rect = this.container.getBoundingClientRect();
@@ -109,7 +127,7 @@ export class SceneManager {
     if (width <= 0 || height <= 0) {
       return;
     }
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.min(window.devicePixelRatio || 1, this.maxDpr);
     if (width === this.lastWidth && height === this.lastHeight && dpr === this.lastDpr) {
       return;
     }
@@ -127,26 +145,60 @@ export class SceneManager {
   };
 
   private readonly handleContextLost = (event: Event): void => {
-    event.preventDefault();
     this.contextLost = true;
+    if (this.restoreRafId !== null) {
+      window.cancelAnimationFrame(this.restoreRafId);
+      this.restoreRafId = null;
+    }
+
+    this.contextLossCount += 1;
+    if (this.contextLossCount <= 2) {
+      event.preventDefault();
+      // Downgrade immediately to Safe Mode so restored rendering avoids GPU/VRAM triggers.
+      this.renderer.shadowMap.enabled = false;
+      this.renderer.debug.checkShaderErrors = false;
+      this.envRenderTarget?.dispose();
+      this.envRenderTarget = null;
+      this.scene.environment = null;
+      this.maxDpr = 1;
+      this.lastWidth = 0;
+      this.lastHeight = 0;
+      this.statusListener?.('WEBGL RECOVERING (SAFE MODE)...', 'warn');
+    } else {
+      // Stop claiming recovery after repeated crashes to break infinite Safari crash loops.
+      this.contextPermanentlyLost = true;
+      this.statusListener?.(
+        'WEBGL CONTEXT LOST — QUIT & REOPEN SAFARI OR USE CHROME/FIREFOX',
+        'danger'
+      );
+    }
   };
 
   private readonly handleContextRestored = (): void => {
-    this.contextLost = false;
-    this.envRenderTarget?.dispose();
-    this.envRenderTarget = null;
-    try {
-      this.envRenderTarget = createOrbitalEnvironment(this.renderer);
-      this.scene.environment = this.envRenderTarget.texture;
-    } catch (err) {
-      console.warn('Could not rebuild orbital IBL environment after context restore:', err);
-      this.scene.environment = null;
+    if (this.contextPermanentlyLost) {
+      return;
     }
-    this.syncViewportSize();
+    if (this.restoreRafId !== null) {
+      window.cancelAnimationFrame(this.restoreRafId);
+    }
+    // Keep Safe Mode active (no PMREM/shadowMap rebuild) and resume on next animation frame.
+    this.restoreRafId = window.requestAnimationFrame(() => {
+      this.restoreRafId = null;
+      if (this.contextPermanentlyLost) {
+        return;
+      }
+      this.contextLost = false;
+      this.lastWidth = 0;
+      this.lastHeight = 0;
+      this.syncViewportSize();
+      this.statusListener?.(null);
+    });
   };
 
   constructor(container: HTMLElement, config: SimulationConfig = SIMULATION_CONFIG) {
     this.container = container;
+    this.isReducedGpuMode = isSafariBrowser();
+    this.maxDpr = this.isReducedGpuMode ? 1.5 : 2;
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x000000);
 
@@ -181,36 +233,48 @@ export class SceneManager {
       this.renderer = new THREE.WebGLRenderer({
         antialias: true,
         powerPreference: 'default',
+        stencil: false,
       });
     } catch {
       this.renderer = new THREE.WebGLRenderer({
         antialias: false,
+        stencil: false,
       });
     }
+    this.renderer.debug.checkShaderErrors = false;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
-    this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     container.appendChild(this.renderer.domElement);
     this.renderer.domElement.addEventListener('webglcontextlost', this.handleContextLost);
     this.renderer.domElement.addEventListener('webglcontextrestored', this.handleContextRestored);
 
-    this.syncViewportSize();
-
-    try {
-      this.envRenderTarget = createOrbitalEnvironment(this.renderer);
-      this.scene.environment = this.envRenderTarget.texture;
-      this.scene.environmentIntensity = 0.65;
-    } catch (err) {
-      console.warn('Orbital IBL environment unavailable on this GPU context:', err);
+    if (this.isReducedGpuMode) {
+      this.renderer.shadowMap.enabled = false;
       this.scene.environment = null;
+    } else {
+      this.renderer.shadowMap.enabled = true;
+      this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      try {
+        this.envRenderTarget = createOrbitalEnvironment(this.renderer);
+        this.scene.environment = this.envRenderTarget.texture;
+        this.scene.environmentIntensity = 0.65;
+      } catch (err) {
+        console.warn('Orbital IBL environment unavailable on this GPU context:', err);
+        this.scene.environment = null;
+      }
     }
+
+    this.syncViewportSize();
 
     this.resizeObserver = new ResizeObserver(this.handleResize);
     this.resizeObserver.observe(this.container);
     window.addEventListener('resize', this.handleResize);
+  }
+
+  public setStatusListener(listener: WebGlStatusListener | null): void {
+    this.statusListener = listener;
   }
 
   /**
@@ -249,14 +313,32 @@ export class SceneManager {
   }
 
   public render(): void {
-    if (this.contextLost) {
+    if (
+      this.contextLost ||
+      this.contextPermanentlyLost ||
+      (typeof document !== 'undefined' && document.hidden)
+    ) {
+      return;
+    }
+    const gl = this.renderer.getContext();
+    if (gl.isContextLost()) {
+      this.contextLost = true;
       return;
     }
     this.syncViewportSize();
-    this.renderer.render(this.scene, this.camera);
+    try {
+      this.renderer.render(this.scene, this.camera);
+    } catch (err) {
+      console.warn('WebGL render error:', err);
+    }
   }
 
   public dispose(): void {
+    if (this.restoreRafId !== null) {
+      window.cancelAnimationFrame(this.restoreRafId);
+      this.restoreRafId = null;
+    }
+    this.statusListener = null;
     this.resizeObserver.disconnect();
     window.removeEventListener('resize', this.handleResize);
     this.renderer.domElement.removeEventListener('webglcontextlost', this.handleContextLost);

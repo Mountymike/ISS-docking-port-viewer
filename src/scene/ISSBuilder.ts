@@ -13,6 +13,10 @@ export interface DockingPortDescriptor {
   normal: THREE.Vector3;
 }
 
+export interface BuildISSOptions {
+  reducedGpu?: boolean;
+}
+
 export interface ISSModel {
   group: THREE.Group;
   dockingPort: DockingPortFrame;
@@ -187,6 +191,21 @@ function classifyZone(path: string): ModuleZoneFlags {
   };
 }
 
+function zoneKey(z: ModuleZoneFlags): string {
+  if (z.isUSSolar) return 'usSolar';
+  if (z.isRussianSolar) return 'ruSolar';
+  if (z.isRadiator) return 'radiator';
+  if (z.isCupola) return 'cupola';
+  if (z.isRoboticArm) return 'roboticArm';
+  if (z.isAMS) return 'ams';
+  if (z.isZarya) return 'zarya';
+  if (z.isZvezda) return 'zvezda';
+  if (z.isRussianOther) return 'ruOther';
+  if (z.isUSModule) return 'usModule';
+  if (z.isTrussOrExternal) return 'truss';
+  return 'default';
+}
+
 function createUnboundMaterial(z: ModuleZoneFlags): THREE.MeshStandardMaterial {
   if (z.isZvezda) {
     return new THREE.MeshStandardMaterial({
@@ -222,15 +241,17 @@ function createUnboundMaterial(z: ModuleZoneFlags): THREE.MeshStandardMaterial {
 
 function applyZoneColorCalibration(
   mat: THREE.MeshStandardMaterial,
-  z: ModuleZoneFlags
+  z: ModuleZoneFlags,
+  reducedGpu: boolean
 ): void {
   const name = mat.name;
+  const maxAniso = reducedGpu ? 1 : 4;
 
   if (mat.map) {
-    mat.map.anisotropy = 4;
+    mat.map.anisotropy = maxAniso;
   }
   if (mat.normalMap) {
-    mat.normalMap.anisotropy = 4;
+    mat.normalMap.anisotropy = maxAniso;
   }
   mat.side = THREE.DoubleSide;
 
@@ -425,7 +446,7 @@ interface DockingAidAssets {
  * Paints the passive circular Krest rear plate onto a single 512x512 CanvasTexture
  * (zero coplanar overlapping meshes -> zero Z-fighting).
  */
-function createDockingTargetPlateTexture(): THREE.CanvasTexture {
+function createDockingTargetPlateTexture(reducedGpu: boolean): THREE.CanvasTexture {
   const size = 512;
   const cx = size / 2;
   const cy = size / 2;
@@ -480,7 +501,7 @@ function createDockingTargetPlateTexture(): THREE.CanvasTexture {
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
-  texture.anisotropy = 8;
+  texture.anisotropy = reducedGpu ? 1 : 8;
   return texture;
 }
 
@@ -520,8 +541,8 @@ function createFrontCrossGeometry(): THREE.ExtrudeGeometry {
   return geom;
 }
 
-function createDockingAidAssets(): DockingAidAssets {
-  const plateTex = createDockingTargetPlateTexture();
+function createDockingAidAssets(reducedGpu: boolean): DockingAidAssets {
+  const plateTex = createDockingTargetPlateTexture(reducedGpu);
 
   const rollFinMat = new THREE.MeshStandardMaterial({
     color: 0x222830,
@@ -702,11 +723,12 @@ function buildBlinkingPortBeacon(): BlinkingPortBeacon {
  * docking ports free, applies realistic orbital color calibration per module/zone,
  * aligns Zvezda's aft docking port to +Z, and attaches optical docking beacons.
  */
-export function buildISS(): ISSModel {
+export function buildISS(options: BuildISSOptions = {}): ISSModel {
+  const reducedGpu = Boolean(options.reducedGpu);
   const group = new THREE.Group();
   group.name = 'InternationalSpaceStation';
 
-  const aidAssets = createDockingAidAssets();
+  const aidAssets = createDockingAidAssets(reducedGpu);
 
   const dockingPortAnchor = new THREE.Group();
   dockingPortAnchor.name = 'TargetDockingPort';
@@ -743,6 +765,9 @@ export function buildISS(): ISSModel {
   dockingPortAnchor.getWorldPosition(portPos);
   dockingPortAnchor.getWorldQuaternion(portQuat);
 
+  const calibratedMatCache = new Map<string, THREE.MeshStandardMaterial>();
+  const unboundMatCache = new Map<string, THREE.MeshStandardMaterial>();
+
   const loader = new GLTFLoader();
   const ready = loader.loadAsync(new URL('models/iss.glb', document.baseURI).href).then((gltf) => {
     const modelRoot = gltf.scene;
@@ -764,25 +789,41 @@ export function buildISS(): ISSModel {
         return;
       }
 
-      obj.castShadow = true;
-      obj.receiveShadow = true;
+      obj.castShadow = !reducedGpu;
+      obj.receiveShadow = !reducedGpu;
 
       const path = getAncestorPath(obj, modelRoot);
       const zone = classifyZone(path);
+      const zKey = zoneKey(zone);
 
       if (!obj.material || (Array.isArray(obj.material) && obj.material.length === 0)) {
-        obj.material = createUnboundMaterial(zone);
+        let cachedUnbound = unboundMatCache.get(zKey);
+        if (!cachedUnbound) {
+          cachedUnbound = createUnboundMaterial(zone);
+          unboundMatCache.set(zKey, cachedUnbound);
+        }
+        obj.material = cachedUnbound;
         return;
       }
 
       if (obj.material instanceof THREE.MeshStandardMaterial) {
         if (!obj.material.name && !obj.material.map) {
-          obj.material = createUnboundMaterial(zone);
+          let cachedUnbound = unboundMatCache.get(zKey);
+          if (!cachedUnbound) {
+            cachedUnbound = createUnboundMaterial(zone);
+            unboundMatCache.set(zKey, cachedUnbound);
+          }
+          obj.material = cachedUnbound;
           return;
         }
-        const cloned = obj.material.clone();
-        applyZoneColorCalibration(cloned, zone);
-        obj.material = cloned;
+        const cacheKey = `${obj.material.uuid}:${zKey}`;
+        let cachedMat = calibratedMatCache.get(cacheKey);
+        if (!cachedMat) {
+          cachedMat = obj.material.clone();
+          applyZoneColorCalibration(cachedMat, zone, reducedGpu);
+          calibratedMatCache.set(cacheKey, cachedMat);
+        }
+        obj.material = cachedMat;
       }
     });
 

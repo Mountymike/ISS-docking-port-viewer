@@ -30,6 +30,10 @@ export const DEFAULT_ORBITAL_ENVIRONMENT: OrbitalEnvironmentState = {
   moonPhaseOffsetDeg: 58,
 };
 
+export interface SpaceEnvironmentOptions {
+  reducedGpu?: boolean;
+}
+
 export interface SpaceEnvironmentController {
   readonly group: THREE.Group;
   applyOrbitState(state: OrbitalEnvironmentState): void;
@@ -171,20 +175,21 @@ function tileableNoise2D(x: number, y: number, periodX: number, periodY: number)
 }
 
 /**
- * Generates high-resolution 2048x1024 procedural equirectangular Earth maps:
+ * Generates high-resolution procedural equirectangular Earth maps (2048x1024 standard,
+ * 1024x512 in reduced-GPU mode):
  * - dayMap (RGB Earth continents/oceans/ice, Alpha = ocean specular mask)
  * - nightMap (warm golden coastal/inland city-light clusters)
  * - cloudMap (white wispy clouds + storm swirls)
  */
-function createHighResEarthTextures(): {
+function createHighResEarthTextures(reducedGpu: boolean): {
   dayMap: THREE.DataTexture;
   nightMap: THREE.DataTexture;
   cloudMap: THREE.DataTexture;
 } {
-  const gw = 1024;
-  const gh = 512;
-  const w = 2048;
-  const h = 1024;
+  const gw = reducedGpu ? 512 : 1024;
+  const gh = reducedGpu ? 256 : 512;
+  const w = reducedGpu ? 1024 : 2048;
+  const h = reducedGpu ? 512 : 1024;
 
   // Coarse height, moisture, and cloud fields computed seamlessly on the 3D unit sphere (no polar seams!)
   const elevGrid = new Float32Array(gw * gh);
@@ -340,29 +345,29 @@ function createHighResEarthTextures(): {
     }
   }
 
-  const configureTex = (data: Uint8Array, srgb: boolean): THREE.DataTexture => {
+  const configureTex = (data: Uint8Array): THREE.DataTexture => {
     const tex = new THREE.DataTexture(data, w, h, THREE.RGBAFormat);
     tex.wrapS = THREE.RepeatWrapping;
     tex.wrapT = THREE.ClampToEdgeWrapping;
     tex.magFilter = THREE.LinearFilter;
     tex.minFilter = THREE.LinearFilter;
     tex.generateMipmaps = false;
-    tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+    tex.colorSpace = THREE.NoColorSpace;
     tex.needsUpdate = true;
     return tex;
   };
 
   return {
-    dayMap: configureTex(dayData, true),
-    nightMap: configureTex(nightData, true),
-    cloudMap: configureTex(cloudData, true),
+    dayMap: configureTex(dayData),
+    nightMap: configureTex(nightData),
+    cloudMap: configureTex(cloudData),
   };
 }
 
 /**
  * Generates a cratered 512x512 lunar albedo texture with maria basins and bright highlands.
  */
-function createMoonTexture(): THREE.CanvasTexture {
+function createMoonTexture(reducedGpu: boolean): THREE.CanvasTexture {
   const w = 512;
   const h = 256;
   const canvas = document.createElement('canvas');
@@ -435,7 +440,7 @@ function createMoonTexture(): THREE.CanvasTexture {
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
-  tex.anisotropy = 4;
+  tex.anisotropy = reducedGpu ? 1 : 4;
   return tex;
 }
 
@@ -490,7 +495,10 @@ function createSolarCoronaTexture(): THREE.CanvasTexture {
  * Builds space lighting, orbital starfield dome, high-res procedural Earth in true ISS LVLH
  * orientation (-Y nadir, -Z velocity forward), visible Sun with corona/eclipses, and Moon.
  */
-export function buildSpaceEnvironment(): SpaceEnvironmentController {
+export function buildSpaceEnvironment(
+  options: SpaceEnvironmentOptions = {}
+): SpaceEnvironmentController {
+  const reducedGpu = Boolean(options.reducedGpu);
   const envGroup = new THREE.Group();
   envGroup.name = 'SpaceEnvironment';
 
@@ -502,8 +510,12 @@ export function buildSpaceEnvironment(): SpaceEnvironmentController {
 
   // Primary directional sunlight with orbital self-shadowing across ISS modules and arrays
   const sunLight = new THREE.DirectionalLight(0xfffaf0, 3.2);
-  sunLight.castShadow = true;
-  sunLight.shadow.mapSize.set(2048, 2048);
+  sunLight.castShadow = !reducedGpu;
+  if (!reducedGpu) {
+    sunLight.shadow.mapSize.set(2048, 2048);
+  } else {
+    sunLight.shadow.mapSize.set(512, 512);
+  }
   sunLight.shadow.camera.left = -65;
   sunLight.shadow.camera.right = 65;
   sunLight.shadow.camera.top = 65;
@@ -610,7 +622,7 @@ export function buildSpaceEnvironment(): SpaceEnvironmentController {
   const sunDirUniform = { value: new THREE.Vector3(0.5, 0.7, 0.5).normalize() };
 
   // Visible 3D Moon with cratered albedo and accurate sunlight phase shader
-  const moonTex = track(createMoonTexture());
+  const moonTex = track(createMoonTexture(reducedGpu));
   const moonGeom = track(new THREE.SphereGeometry(142, 48, 36));
   const moonMat = track(
     new THREE.ShaderMaterial({
@@ -658,7 +670,7 @@ export function buildSpaceEnvironment(): SpaceEnvironmentController {
   earthSpinGroup.name = 'EarthSpinGroup';
   earthOrbitPivot.add(earthSpinGroup);
 
-  const { dayMap, nightMap, cloudMap } = createHighResEarthTextures();
+  const { dayMap, nightMap, cloudMap } = createHighResEarthTextures(reducedGpu);
   track(dayMap);
   track(nightMap);
   track(cloudMap);
@@ -693,6 +705,8 @@ export function buildSpaceEnvironment(): SpaceEnvironmentController {
         void main() {
           vec4 daySample = texture2D(uDayTex, vUv);
           vec3 nightSample = texture2D(uNightTex, vUv).rgb;
+          vec3 dayRgb = daySample.rgb * daySample.rgb;
+          vec3 nightRgb = nightSample * nightSample;
           vec3 n = normalize(vWorldNormal);
           vec3 s = normalize(uSunDir);
           vec3 v = normalize(cameraPosition - vWorldPos);
@@ -711,9 +725,9 @@ export function buildSpaceEnvironment(): SpaceEnvironmentController {
           vec3 hVec = normalize(s + v);
           float spec = pow(max(1e-4, dot(n, hVec)), 38.0) * daySample.a * 0.36 * dayFactor;
 
-          vec3 dayColor = daySample.rgb * (0.04 + diffuse * 1.18) + twilightTint + vec3(1.0, 0.96, 0.88) * spec;
+          vec3 dayColor = dayRgb * (0.04 + diffuse * 1.18) + twilightTint + vec3(1.0, 0.96, 0.88) * spec;
           float nightMask = 1.0 - smoothstep(-0.16, 0.04, ndotl);
-          vec3 nightColor = daySample.rgb * 0.015 + nightSample * (nightMask * 1.65);
+          vec3 nightColor = dayRgb * 0.015 + nightRgb * (nightMask * 1.65);
 
           vec3 surface = mix(nightColor, dayColor, dayFactor);
           vec3 rimGlow = vec3(0.32, 0.62, 1.0) * fresnel * (0.06 + 0.72 * smoothstep(-0.22, 0.28, ndotl));
@@ -838,9 +852,9 @@ export function buildSpaceEnvironment(): SpaceEnvironmentController {
     );
 
     // Earthshine and ambient drop sharply in orbital night so SMIS flashlight becomes dramatic/useful
-    earthshineFill.intensity = 0.05 + 0.37 * sunlight;
-    earthshineBounce.intensity = 0.03 + 0.39 * sunlight;
-    ambientFill.intensity = 0.045 + 0.135 * sunlight;
+    earthshineFill.intensity = reducedGpu ? 0.10 + 0.52 * sunlight : 0.05 + 0.37 * sunlight;
+    earthshineBounce.intensity = reducedGpu ? 0.06 + 0.48 * sunlight : 0.03 + 0.39 * sunlight;
+    ambientFill.intensity = reducedGpu ? 0.08 + 0.24 * sunlight : 0.045 + 0.135 * sunlight;
 
     // Update visible 3D Sun
     sunGroup.position.copy(s).multiplyScalar(SUN_DISTANCE);

@@ -10,6 +10,7 @@ export class VzorOverlay {
   private readonly gridGroupEl: SVGGElement;
   private readonly loadingEl: HTMLElement;
   private readonly noticeEl: HTMLElement;
+  private readonly webGlStatusEl: HTMLElement;
   private readonly portsLayerEl: HTMLElement;
   private readonly portTagMap = new Map<number, HTMLElement>();
   private readonly scratchProjected = new THREE.Vector3();
@@ -25,6 +26,7 @@ export class VzorOverlay {
       <div class="vzor-lens-vignette" aria-hidden="true"></div>
       <div class="vzor-loading-badge" data-el="vzor-loading" hidden>LOADING ISS...</div>
       <div class="vzor-notice-badge" data-el="vzor-notice" hidden></div>
+      <div class="vzor-webgl-badge" data-el="vzor-webgl-status" hidden></div>
       <div class="vzor-port-labels" data-el="vzor-ports" hidden></div>
 
       <svg class="vzor-reticle" viewBox="-200 -200 400 400" aria-hidden="true">
@@ -63,6 +65,7 @@ export class VzorOverlay {
     this.gridGroupEl = container.querySelector('[data-el="vzor-grid"]') as unknown as SVGGElement;
     this.loadingEl = container.querySelector('[data-el="vzor-loading"]')!;
     this.noticeEl = container.querySelector('[data-el="vzor-notice"]')!;
+    this.webGlStatusEl = container.querySelector('[data-el="vzor-webgl-status"]')!;
     this.portsLayerEl = container.querySelector('[data-el="vzor-ports"]')!;
   }
 
@@ -81,6 +84,16 @@ export class VzorOverlay {
     this.noticeEl.textContent = notice;
     this.noticeEl.className = `vzor-notice-badge ${tone}`;
     this.noticeEl.hidden = false;
+  }
+
+  public setWebGlStatus(message: string | null, tone: 'warn' | 'danger' = 'warn'): void {
+    if (!message) {
+      this.webGlStatusEl.hidden = true;
+      return;
+    }
+    this.webGlStatusEl.textContent = message;
+    this.webGlStatusEl.className = `vzor-webgl-badge ${tone}`;
+    this.webGlStatusEl.hidden = false;
   }
 
   public setModelLoading(loading: boolean, errorMessage?: string): void {
