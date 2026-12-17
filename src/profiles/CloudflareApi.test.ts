@@ -11,7 +11,8 @@ import {
   onRequestGet as listCloudProfiles,
   onRequestPut as upsertCloudProfile,
 } from '../../functions/api/profiles';
-import type { KVNamespace, PagesContext } from '../../functions/api/_shared';
+import type { Env, KVNamespace, PagesContext } from '../../functions/api/_shared';
+import worker from '../../functions/worker';
 import { DEFAULT_USER_SETTINGS } from '../config/userSettings';
 import type { FlightRecording, FlightSample } from '../recording/FlightRecorder';
 import { ProfileStore } from './ProfileStore';
@@ -244,5 +245,45 @@ describe('Cloudflare Pages Functions & Cross-Device ProfileStore Sync', () => {
     expect(replayB).not.toBeNull();
     expect(replayB!.samples).toHaveLength(2);
     expect(replayB!.samples[0].inputs?.tz).toBe(1);
+  });
+
+  it('routes /api/* and delegates static asset requests through worker.fetch', async () => {
+    const kv = createMemoryKv();
+    const assetFetch = vi.fn(async () => new Response('<html>ok</html>', { status: 200 }));
+    const env: Env = {
+      FLIGHT_LOG_KV: kv,
+      ASSETS: { fetch: assetFetch },
+    };
+
+    const putRes = await worker.fetch(
+      new Request('https://iss-sim.workers.dev/api/profiles', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'ruben',
+          name: 'Ruben',
+          avatarId: 'astro-noodle',
+          settings: { ...DEFAULT_USER_SETTINGS, timeWarp: 4 },
+          updatedAtMs: 5000,
+        }),
+      }),
+      env
+    );
+    expect(putRes.status).toBe(200);
+
+    const getRes = await worker.fetch(new Request('https://iss-sim.workers.dev/api/profiles'), env);
+    expect(getRes.status).toBe(200);
+    const profilesBody = (await getRes.json()) as { profiles: Array<{ id: string; avatarId: string }> };
+    expect(profilesBody.profiles[0]).toMatchObject({ id: 'ruben', avatarId: 'astro-noodle' });
+
+    const methodNotAllowed = await worker.fetch(
+      new Request('https://iss-sim.workers.dev/api/profiles', { method: 'DELETE' }),
+      env
+    );
+    expect(methodNotAllowed.status).toBe(405);
+
+    const staticRes = await worker.fetch(new Request('https://iss-sim.workers.dev/index.html'), env);
+    expect(staticRes.status).toBe(200);
+    expect(assetFetch).toHaveBeenCalledTimes(1);
   });
 });

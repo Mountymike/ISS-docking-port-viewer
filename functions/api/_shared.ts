@@ -9,6 +9,7 @@ export interface KVNamespace {
 
 export interface Env {
   FLIGHT_LOG_KV?: KVNamespace;
+  ASSETS?: { fetch(request: Request): Promise<Response> };
 }
 
 export interface PagesContext<Params = Record<string, string>> {
